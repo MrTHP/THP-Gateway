@@ -142,7 +142,8 @@ jobs:
           [ "$rc1" -ne 0 ] || { echo "installer accepted a missing signature"; exit 1; }
           [ "$rc2" -ne 0 ] || { echo "installer accepted a tampered file"; exit 1; }
           [ "$rc3" -eq 0 ] || { echo "installer refused a validly signed run despite ignored THPG_FROM_SOURCE/THPG_SRC (rc=$rc3)"; cat "$tmp/3.log"; exit 1; }
-          [ -x "$tmp/c/$HOME/.local/share/THP Gateway/app/thp-gateway" ] || [ -f "$tmp/c" ] || { echo "signed install with ignored source vars did not produce the app"; ls -R "$tmp/c" | head -20; exit 1; }
+          # THPG_INSTALL_DIR is the app dir itself (e.g. /tmp/c/thp-gateway).
+          [ -x "$tmp/c/thp-gateway" ] || { echo "signed install with ignored source vars did not produce the app binary"; ls "$tmp/c" | head -20; exit 1; }
           [ "$rc4" -ne 0 ] || { echo "installer accepted an unsigned run when source vars were set"; exit 1; }
           [ ! -e "$tmp/a" ] && [ ! -e "$tmp/b" ]
           grep -q "No Sigstore signature" "$tmp/4.log" || { echo "unsigned run with source vars must fail closed with 'No Sigstore signature'; got:"; cat "$tmp/4.log"; exit 1; }
