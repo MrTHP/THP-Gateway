@@ -2,10 +2,6 @@
 
 Fast local Mixture-of-Experts AI for everyday GPUs. Linux installer, self-contained.
 
-THP Gateway is a rebranded redistribution of
-[LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer) (MIT License,
-Copyright (c) 2026 LocalMaxxer). See `LICENSE`.
-
 ## Install (Linux x64, glibc 2.35+, AVX2, Vulkan)
 
 ```sh
