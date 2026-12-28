@@ -5,7 +5,7 @@
 //
 // Usage: xvfb-run -a node tests/ui-smoke.mjs [app-binary]
 // Defaults to ~/.local/bin/thp-gateway (written by the installer).
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -86,7 +86,10 @@ try {
   if (/TypeError|ReferenceError|SyntaxError/.test(errors)) fail(`JS errors in ui.log:\n${errors.slice(0, 400)}`);
   console.log(`PASS  ui-smoke: title "${title}", French onboarding rendered, lang=${lang}, no JS errors`);
 } finally {
+  // Kill the process group started for the app only: never pkill by a path
+  // that also appears in this script's own command line (that killed the CI
+  // wrapper with SIGTERM and turned a PASS into exit 143).
   try { process.kill(-child.pid, 'SIGKILL'); } catch { }
-  spawnSync('pkill', ['-f', `${path.dirname(bin)}/thp-gateway`], { stdio: 'ignore' });
+  await sleep(500);
   fs.rmSync(profile, { recursive: true, force: true });
 }
