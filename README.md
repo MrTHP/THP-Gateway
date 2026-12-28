@@ -1,5 +1,7 @@
 # THP Gateway
 
+English | [Français](README.fr.md)
+
 Uncensored local AI portal for Linux. Chat, images and agent tools run fully
 offline on your own PC with abliterated Qwen4 35B-A3B, DeepSeek V4.1 Flash and
 LFM2.5 8B models — no filters, no accounts, no cloud. Self-contained installer,
