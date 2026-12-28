@@ -23,7 +23,7 @@ The app checks this repository's latest GitHub release for an asset named
 `THP-Gateway-linux-x64.run` (`updateRepo` in `package.json`). To ship an update:
 bump `version` in the installed app's `resources/app/package.json`, rebuild the
 installer with `build-installer.sh`, then publish a release whose tag is the new
-version (e.g. `v0.3.1`) with the `.run` file attached.
+version (e.g. `v1.0.1`) with the `.run` file attached.
 
 ## Rebuild the installer
 
@@ -42,7 +42,7 @@ bash build-installer.sh [app_dir] [output.run]
 - Upstream auto-update disabled; updater patched to look for THP Gateway release
   assets on this repository instead of the original one.
 - DeepSeek V4.1 Flash helper files (`starts.bin`, `standins.bin`, `drafter.bin`)
-  are mirrored in this repository's `v0.3.1` release; the app downloads them from
-  `https://github.com/MrTHP/THP-Gateway/releases/download/v0.3.1/`.
+  are mirrored in this repository's `v1.0.0` release; the app downloads them from
+  `https://github.com/MrTHP/THP-Gateway/releases/download/v1.0.0/`.
   Other models come from Hugging Face (upstream model publishers) and the Kokoro
   lexicon from `hexgrad/misaki` on GitHub.
