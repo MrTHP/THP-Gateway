@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- Positionnement « portail IA non censuré » : le catalogue de téléchargement ne contient plus que les modèles de discussion abliterés (variantes filtrées Qwen4, LFM, DeepSeek retirées, ainsi que le drafter Turbo et les fichiers d'accélération DeepSeek de base). L'assistant de démarrage, les paliers de RAM et le sélecteur de modèle ne proposent et n'affichent que les versions non censurées.
+- Accueil et textes de l'assistant mis à jour (EN/FR) : portail IA privé et non censuré, hors ligne, sans filtres ni comptes.
+- Titre de fenêtre et description : « THP Gateway — Uncensored AI portal ».
+- README et métadonnées du dépôt mis à jour.
+
+
 ## 1.4.0
 
 - Les modèles non censurés (abliterés) deviennent les variantes proposées par défaut pour chacun des trois modèles de discussion, selon la RAM :

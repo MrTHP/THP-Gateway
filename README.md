@@ -1,6 +1,9 @@
 # THP Gateway
 
-Fast local Mixture-of-Experts AI for everyday GPUs. Linux installer, self-contained.
+Uncensored local AI portal for Linux. Chat, images and agent tools run fully
+offline on your own PC with abliterated Qwen4 35B-A3B, DeepSeek V4.1 Flash and
+LFM2.5 8B models — no filters, no accounts, no cloud. Self-contained installer,
+English and French interface.
 
 ## Install (Linux x64, glibc 2.35+, AVX2, Vulkan)
 
@@ -58,10 +61,10 @@ Z-Image-Turbo weights are published by Tongyi-MAI / Unsloth / Comfy-Org under
 Apache-2.0; the VAE comes from the FLUX.1-schnell release (Apache-2.0).
 
 
-## Uncensored models
+## Uncensored models (only chat models offered)
 
-For each of the three chat models in the app, the variant offered by default
-is the uncensored (abliterated) build:
+Every chat model the app offers is its uncensored (abliterated) build; the
+original filtered variants are no longer in the download catalog:
 
 - **Qwen4 35B-A3B abliterated** (SC117/Qwen4-35B-A3B-abliterated-UD-GGUF) —
   UD-Q8_K_XL (62.3 GB, 64 GB RAM), UD-Q5_K_XL (43.2 GB, 32 GB RAM),
@@ -78,23 +81,23 @@ revisions pinned). They reuse the engine's built-in architectures (`qwen4exp`,
 because the variant id equals the folder name. The Turbo drafter is disabled for
 them. On first launch after installing an abliterated variant, the app switches
 the chat's variant for that model to the uncensored one (one time; you can pick
-another variant in the model menu afterwards). Other quantizations are not listed;
-add them in `dist/main/downloads.js` (`VARIANTS`) and `ui/js/tiers.js`.
+another variant in the model menu afterwards). The onboarding screen, the RAM
+tiers in **Settings → Models** and the model picker present the abliterated
+builds directly. Other quantizations are not listed; add them in
+`dist/main/downloads.js` (`VARIANTS`) and `ui/js/tiers.js`.
 
-## Changes from LocalMaxxer 0.3.0
+## What's in this build
 
-- Rebranded: THP Gateway, blue "THPG" logo/icon, blue accent theme, "THP Pilot" assistant mode.
+- Branding: THP Gateway, blue "THPG" logo/icon, blue accent theme, "THP Pilot" assistant mode,
+  uncensored-portal onboarding copy.
+- Uncensored-only model catalog: censored base chat variants removed from
+  `dist/main/downloads.js` (`VARIANTS`); RAM tiers and onboarding offer the
+  abliterated builds.
 - French interface (runtime translation layer, `ui/locales/fr.json`) with an
   `EN`/`FR` switch in the title bar and in Settings → Appearance.
 - Z-Image-Turbo image model (via bundled stable-diffusion.cpp) downloadable in
   Settings → Models, next to Qwen-Image-2.1 Turbo.
-- Uncensored (abliterated) variants of Qwen4 35B-A3B, LFM2.5 8B-A1B and
-  DeepSeek V4.1 Flash, downloadable in Settings → Models.
 - Renamed install paths, binary (`thp-gateway`), launcher, desktop entry, AppArmor profile.
-- Upstream auto-update disabled; updater patched to look for THP Gateway release
-  assets on this repository instead of the original one.
-- DeepSeek V4.1 Flash helper files (`starts.bin`, `standins.bin`, `drafter.bin`)
-  are mirrored in this repository's `v1.0.0` release; the app downloads them from
-  `https://github.com/MrTHP/THP-Gateway/releases/download/v1.0.0/`.
-  Other models come from Hugging Face (upstream model publishers) and the Kokoro
-  lexicon from `hexgrad/misaki` on GitHub.
+- Updater patched to look for THP Gateway release assets on this repository.
+- Other models come from Hugging Face (model publishers) and the Kokoro lexicon
+  from `hexgrad/misaki` on GitHub.
