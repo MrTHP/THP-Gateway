@@ -41,6 +41,8 @@ bash build-installer.sh [app_dir] [output.run]
 - Renamed install paths, binary (`thp-gateway`), launcher, desktop entry, AppArmor profile.
 - Upstream auto-update disabled; updater patched to look for THP Gateway release
   assets on this repository instead of the original one.
-- Model download for DeepSeek V4.1 Flash still points at the upstream release
-  files (`github.com/LocalMaxxer/LocalMaxxer/releases/download/v0.3.0/`);
-  other models come from Hugging Face.
+- DeepSeek V4.1 Flash helper files (`starts.bin`, `standins.bin`, `drafter.bin`)
+  are mirrored in this repository's `v0.3.1` release; the app downloads them from
+  `https://github.com/MrTHP/THP-Gateway/releases/download/v0.3.1/`.
+  Other models come from Hugging Face (upstream model publishers) and the Kokoro
+  lexicon from `hexgrad/misaki` on GitHub.
