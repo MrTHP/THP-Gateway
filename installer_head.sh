@@ -48,7 +48,7 @@ cosign_bin() {
   fi
   if have cosign; then command -v cosign; return 0; fi
   if [ ! -x "$tmp/cosign" ]; then
-    say "Downloading cosign $COSIGN_VERSION (signature verifier, about 120 MB)..."
+    say "Downloading cosign $COSIGN_VERSION (signature verifier, about 120 MB)..." >&2
     fetch "https://github.com/sigstore/cosign/releases/download/v$COSIGN_VERSION/cosign-linux-amd64" "$tmp/cosign" \
       || die "Could not download cosign. Install it with your package manager (apt/dnf/pacman cosign) or set THPG_COSIGN, then run this installer again."
     [ "$(sha256_of "$tmp/cosign")" = "$COSIGN_SHA256" ] || die "The cosign download failed its checksum. Nothing was installed."
