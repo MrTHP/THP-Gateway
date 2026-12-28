@@ -183,5 +183,5 @@ du système.
 - Installeur Linux uniquement : vérification Sigstore obligatoire, règle
   AppArmor exigée (pas de `--no-sandbox`), plus de restes macOS/Windows ni de
   variables `LMX_*` dans l'installeur.
-- Source complète, script de construction reproductible, CI, tests, SBOM et
-  notices des composants tiers dans le dépôt.
+- Source complète, script de construction depuis un clone propre, CI, tests,
+  SBOM et notices des composants tiers dans le dépôt.

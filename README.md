@@ -113,7 +113,7 @@ Everything needed to audit and rebuild the release is in this repository:
 - `engine/` — LocalMaxxer v0.3.0's Rust + Vulkan inference engine, unmodified
   (source of the shipped `lmx-engine` binary).
 - `installer_head.sh`, `uninstall.sh` — installer template and uninstaller.
-- `scripts/package-linux.sh` — builds the release from a clean clone. It
+- `scripts/package-linux.sh` — rebuilds the release from a clean clone. It
   compiles `engine/` with Cargo, fetches Electron 45.4.1 and the
   stable-diffusion.cpp Vulkan bundle from their upstream releases **with
   pinned SHA-256**, stages an explicit allowlist of files, scans for secrets
@@ -173,5 +173,5 @@ language.
 - Linux-only installer: mandatory Sigstore verification, AppArmor sandbox
   rule required (no `--no-sandbox`), no leftover macOS/Windows branches or
   `LMX_*` installer variables.
-- Complete source, reproducible build script, CI, tests, SBOM and third-party
-  notices in the repository.
+- Complete source, a build script that rebuilds from a clean clone, CI, tests,
+  SBOM and third-party notices in the repository.
