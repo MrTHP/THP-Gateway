@@ -146,7 +146,7 @@ jobs:
           [ -x "$tmp/c/thp-gateway" ] || { echo "signed install with ignored source vars did not produce the app binary"; ls "$tmp/c" | head -20; exit 1; }
           [ "$rc4" -ne 0 ] || { echo "installer accepted an unsigned run when source vars were set"; exit 1; }
           [ ! -e "$tmp/a" ] && [ ! -e "$tmp/b" ]
-          grep -q "No Sigstore signature" "$tmp/4.log" || { echo "unsigned run with source vars must fail closed with 'No Sigstore signature'; got:"; cat "$tmp/4.log"; exit 1; }
+          grep -q "does not exist" "$tmp/4.log" || { echo "unsigned run with source vars must fail closed (missing bundle); got:"; cat "$tmp/4.log"; exit 1; }
           echo "unsigned and tampered installs refused; THPG_FROM_SOURCE/THPG_SRC ignored (signed install succeeds, unsigned still refused)"
 
       - name: Publish assets to the release
