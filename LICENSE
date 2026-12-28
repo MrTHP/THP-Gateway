@@ -1,7 +1,6 @@
-THP Gateway is a modified redistribution of LocalMaxxer.
+THP Gateway is Uncensored local AI portal — abliterated Qwen4, DeepSeek and LFM models, offline chat, images and agent tools. Linux, EN/FR
 
-Original project: LocalMaxxer (https://github.com/LocalMaxxer/LocalMaxxer)
-MIT License - Copyright (c) 2026 LocalMaxxer
+MIT License - Copyright (c) 2026 MrTHP
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -23,5 +22,4 @@ SOFTWARE.
 
 ---
 
-Modifications in THP Gateway (2026): rebranding (name, icon, colours),
-renamed application bundle/launcher, disabled upstream auto-update.
+
