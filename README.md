@@ -60,23 +60,26 @@ Apache-2.0; the VAE comes from the FLUX.1-schnell release (Apache-2.0).
 
 ## Uncensored models
 
-Settings → Models has an **Uncensored** group next to the regular models:
+For each of the three chat models in the app, the variant offered by default
+is the uncensored (abliterated) build:
 
-- **Qwen4 35B-A3B abliterated** (SC117/Qwen4-35B-A3B-abliterated-UD-GGUF) — UD-IQ2_XS
-  (24.5 GB, 16 GB RAM) or UD-Q4_K_M (35.2 GB, 24 GB RAM).
+- **Qwen4 35B-A3B abliterated** (SC117/Qwen4-35B-A3B-abliterated-UD-GGUF) —
+  UD-Q8_K_XL (62.3 GB, 64 GB RAM), UD-Q5_K_XL (43.2 GB, 32 GB RAM),
+  UD-Q4_K_M (35.2 GB, 24 GB RAM) or UD-IQ2_XS (24.5 GB, 16 GB RAM).
 - **LFM2.5 8B-A1B abliterated** (mradermacher/Huihui-LFM2.5-8B-A1B-abliterated-GGUF) —
   Q4_K_M (5.2 GB).
 - **DeepSeek V4.1 Flash abliterated** (huihui-ai) — UD-IQ1_S (233 GB); the base
   model's speed-up files (standins/starts/drafter) are not included, so first
   replies are slower.
 
-They download, pause, resume and delete like the regular models (SHA-256
-checked, HF revisions pinned). They reuse the engine's built-in architectures
-(`qwen4exp`, `lfm2moe`, `deepseek41`); the engine loads them from
-`models/<model>/<variant-id>/` because the variant id equals the folder name.
-The Turbo drafter is disabled for them. 8-bit / larger abliterated quants are
-not listed; add them in `dist/main/downloads.js` (`VARIANTS`) and
-`UNCENSORED` in `ui/js/chat.js` if needed.
+They download, pause, resume and delete like any model (SHA-256 checked, HF
+revisions pinned). They reuse the engine's built-in architectures (`qwen4exp`,
+`lfm2moe`, `deepseek41`); the engine loads them from `models/<model>/<variant-id>/`
+because the variant id equals the folder name. The Turbo drafter is disabled for
+them. On first launch after installing an abliterated variant, the app switches
+the chat's variant for that model to the uncensored one (one time; you can pick
+another variant in the model menu afterwards). Other quantizations are not listed;
+add them in `dist/main/downloads.js` (`VARIANTS`) and `ui/js/tiers.js`.
 
 ## Changes from LocalMaxxer 0.3.0
 

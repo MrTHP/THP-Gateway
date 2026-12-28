@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- Les modèles non censurés (abliterés) deviennent les variantes proposées par défaut pour chacun des trois modèles de discussion, selon la RAM :
+  - **Qwen4 35B-A3B abliteré** : UD-Q8_K_XL (62,3 Go, 64 Go de RAM), UD-Q5_K_XL (43,2 Go, 32 Go), UD-Q4_K_M (35,2 Go, 24 Go), UD-IQ2_XS (24,5 Go, 16 Go).
+  - **LFM2.5 8B-A1B abliteré** : Q4_K_M (5,2 Go).
+  - **DeepSeek V4.1 Flash abliteré** : UD-IQ1_S (233 Go).
+- Suppression du groupe séparé « Non censurés » : les variantes non censurées apparaissent désormais directement dans les paliers de RAM comme les autres modèles.
+- Au premier lancement après l'installation d'une variante non censurée, le modèle sélectionné dans le chat bascule une seule fois sur cette variante (choix modifiable ensuite via le sélecteur de modèle).
+
+
 ## 1.3.0
 
 - Nouveau groupe « Non censurés » dans Paramètres → Modèles :
