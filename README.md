@@ -57,6 +57,27 @@ Two image models are offered in **Settings → Models** (and chosen under the
 Z-Image-Turbo weights are published by Tongyi-MAI / Unsloth / Comfy-Org under
 Apache-2.0; the VAE comes from the FLUX.1-schnell release (Apache-2.0).
 
+
+## Uncensored models
+
+Settings → Models has an **Uncensored** group next to the regular models:
+
+- **Qwen4 35B-A3B abliterated** (SC117/Qwen4-35B-A3B-abliterated-UD-GGUF) — UD-IQ2_XS
+  (24.5 GB, 16 GB RAM) or UD-Q4_K_M (35.2 GB, 24 GB RAM).
+- **LFM2.5 8B-A1B abliterated** (mradermacher/Huihui-LFM2.5-8B-A1B-abliterated-GGUF) —
+  Q4_K_M (5.2 GB).
+- **DeepSeek V4.1 Flash abliterated** (huihui-ai) — UD-IQ1_S (233 GB); the base
+  model's speed-up files (standins/starts/drafter) are not included, so first
+  replies are slower.
+
+They download, pause, resume and delete like the regular models (SHA-256
+checked, HF revisions pinned). They reuse the engine's built-in architectures
+(`qwen4exp`, `lfm2moe`, `deepseek41`); the engine loads them from
+`models/<model>/<variant-id>/` because the variant id equals the folder name.
+The Turbo drafter is disabled for them. 8-bit / larger abliterated quants are
+not listed; add them in `dist/main/downloads.js` (`VARIANTS`) and
+`UNCENSORED` in `ui/js/chat.js` if needed.
+
 ## Changes from LocalMaxxer 0.3.0
 
 - Rebranded: THP Gateway, blue "THPG" logo/icon, blue accent theme, "THP Pilot" assistant mode.
@@ -64,6 +85,8 @@ Apache-2.0; the VAE comes from the FLUX.1-schnell release (Apache-2.0).
   `EN`/`FR` switch in the title bar and in Settings → Appearance.
 - Z-Image-Turbo image model (via bundled stable-diffusion.cpp) downloadable in
   Settings → Models, next to Qwen-Image-2.1 Turbo.
+- Uncensored (abliterated) variants of Qwen4 35B-A3B, LFM2.5 8B-A1B and
+  DeepSeek V4.1 Flash, downloadable in Settings → Models.
 - Renamed install paths, binary (`thp-gateway`), launcher, desktop entry, AppArmor profile.
 - Upstream auto-update disabled; updater patched to look for THP Gateway release
   assets on this repository instead of the original one.

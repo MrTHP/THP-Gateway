@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- Nouveau groupe « Non censurés » dans Paramètres → Modèles :
+  - **Qwen4 35B-A3B abliteré** (SC117) : UD-IQ2_XS (24,5 Go, 16 Go de RAM) ou UD-Q4_K_M (35,2 Go, 24 Go de RAM).
+  - **LFM2.5 8B-A1B abliteré** (mradermacher / Huihui) : Q4_K_M (5,2 Go).
+  - **DeepSeek V4.1 Flash abliteré** (huihui-ai) : UD-IQ1_S (233 Go) — les fichiers d'accélération du modèle de base ne sont pas inclus, les premières réponses peuvent être plus lentes.
+- Les variantes abliterées sont téléchargeables, mises en pause, reprises et supprimées comme les autres (SHA-256 vérifiés, révisions Hugging Face épinglées) ; le Turbo est désactivé pour elles.
+- Compatibilité moteur : IDs de variante = nom du dossier sous `models/<modèle>/` (le moteur charge le dossier demandé même hors catalogue) ; architectures vérifiées (`qwen4exp`, `lfm2moe`, `deepseek41`).
+
 ## 1.2.0
 
 - Nouveau modèle d'images : **Z-Image-Turbo** (Apache-2.0), téléchargeable dans Paramètres → Modèles à côté de Qwen-Image-2.1 Turbo : modèle de diffusion 4 bits (3,9 Go) ou 8 bits (7,2 Go), lecteur de prompt Qwen3-4B (2,5 Go) et décodeur VAE (335 Mo).
