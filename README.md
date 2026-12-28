@@ -42,11 +42,32 @@ The interface is available in English and French. Switch any time with the
 The choice is saved on the machine. The first launch follows the system
 language: French systems start in French, everything else in English.
 
+
+## Image models
+
+Two image models are offered in **Settings → Models** (and chosen under the
+**Image** tab):
+
+- **Qwen-Image-2.1 Turbo** — 4.2 GB (4-bit) or 7.6 GB (8-bit), runs on the
+  built-in `lmx-engine` and fits 8 GB graphics cards; supports "Change it /
+  Small tweak" follow-ups (img2img).
+- **Z-Image-Turbo** — 3.9 GB (4-bit) or 7.2 GB (8-bit) diffusion model plus a
+  2.5 GB Qwen3-4B prompt reader and a 335 MB VAE decoder (about 6.7 GB for the
+  4-bit setup). Runs through the bundled `stable-diffusion.cpp` (MIT, Vulkan
+  build) in `resources/sd`. Follow-ups regenerate from the merged prompt
+  instead of img2img. Built for Linux x64 (Vulkan or CPU); the 4-bit setup fits
+  an 8 GB graphics card.
+
+Z-Image-Turbo weights are published by Tongyi-MAI / Unsloth / Comfy-Org under
+Apache-2.0; the VAE comes from the FLUX.1-schnell release (Apache-2.0).
+
 ## Changes from LocalMaxxer 0.3.0
 
 - Rebranded: THP Gateway, blue "THPG" logo/icon, blue accent theme, "THP Pilot" assistant mode.
 - French interface (runtime translation layer, `ui/locales/fr.json`) with an
   `EN`/`FR` switch in the title bar and in Settings → Appearance.
+- Z-Image-Turbo image model (via bundled stable-diffusion.cpp) downloadable in
+  Settings → Models, next to Qwen-Image-2.1 Turbo.
 - Renamed install paths, binary (`thp-gateway`), launcher, desktop entry, AppArmor profile.
 - Upstream auto-update disabled; updater patched to look for THP Gateway release
   assets on this repository instead of the original one.
