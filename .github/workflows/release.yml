@@ -1,0 +1,113 @@
+name: Release (Linux x64)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the build to, for example v1.6.0
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  GLSLANG: '16.6.0'
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: glslang (pinned release, checksum verified)
+        run: |
+          curl -fsSL -o /tmp/glslang.tgz "https://github.com/KhronosGroup/glslang/releases/download/$GLSLANG/glslang-$GLSLANG-linux-x86_64-release.tar.gz"
+          echo "2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce  /tmp/glslang.tgz" | sha256sum -c -
+          mkdir -p /tmp/glslang && tar -xzf /tmp/glslang.tgz -C /tmp/glslang
+          echo "THPG_GLSLANG=/tmp/glslang/bin/glslang" >> "$GITHUB_ENV"
+
+      - name: Tests
+        run: node tests/run.mjs
+
+      - name: Build from a clean checkout
+        run: bash scripts/package-linux.sh
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: 'v2.4.3'
+
+      - name: Sign the installer (Sigstore keyless, GitHub Actions OIDC)
+        run: |
+          cosign sign-blob --yes --bundle release/THP-Gateway-linux-x64.run.sigstore.json release/THP-Gateway-linux-x64.run
+          cosign verify-blob \
+            --bundle release/THP-Gateway-linux-x64.run.sigstore.json \
+            --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/release\\.yml@refs/(heads/main|tags/v[0-9]+\\.[0-9]+\\.[0-9]+)$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            release/THP-Gateway-linux-x64.run
+
+      - name: Test the signed installer end to end
+        run: |
+          cd "$HOME"
+          THPG_NO_LAUNCH=1 THPG_NO_SUDO=1 \
+            THPG_SIGSTORE_BUNDLE="$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run.sigstore.json" \
+            sh "$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run"
+          app="$HOME/.local/share/THP Gateway/app"
+          test -x "$app/thp-gateway"
+          test -f "$app/resources/app/LICENSE"
+          grep -q "LocalMaxxer" "$app/resources/app/LICENSE"
+          grep -q "LocalMaxxer" "$app/resources/app/NOTICE.md"
+          node -e 'const v=require(process.argv[1]).version; if (v !== process.argv[2].replace(/^v/,"")) { console.error("installed version", v); process.exit(1) }' "$app/resources/app/package.json" "$TAG"
+          "$app/resources/engine/lmx-engine" simulate 6.8 16 272 45 13 >/dev/null
+          grep -q -- "--no-sandbox" "$HOME/.local/bin/thp-gateway" && { echo "launcher uses --no-sandbox"; exit 1; } || true
+          test -x "$HOME/.local/bin/thp-gateway"
+          grep -q 'exec "' "$HOME/.local/bin/thp-gateway"
+
+      - name: Refuse unsigned or tampered installers (negative tests)
+        run: |
+          tmp=$(mktemp -d)
+          cp release/THP-Gateway-linux-x64.run "$tmp/copy.run"
+          set +e
+          THPG_NO_LAUNCH=1 THPG_NO_SUDO=1 THPG_INSTALL_DIR="$tmp/a" THPG_SIGSTORE_BUNDLE=/nonexistent \
+            sh "$tmp/copy.run" >"$tmp/1.log" 2>&1
+          rc1=$?
+          printf ' ' >> "$tmp/copy.run"
+          THPG_NO_LAUNCH=1 THPG_NO_SUDO=1 THPG_INSTALL_DIR="$tmp/b" \
+            THPG_SIGSTORE_BUNDLE="$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run.sigstore.json" \
+            sh "$tmp/copy.run" >"$tmp/2.log" 2>&1
+          rc2=$?
+          set -e
+          [ "$rc1" -ne 0 ] || { echo "installer accepted a missing signature"; exit 1; }
+          [ "$rc2" -ne 0 ] || { echo "installer accepted a tampered file"; exit 1; }
+          [ ! -e "$tmp/a" ] && [ ! -e "$tmp/b" ]
+          echo "unsigned and tampered installers were refused"
+
+      - name: Checksums and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release
+          sha256sum THP-Gateway-linux-x64.run > THP-Gateway-linux-x64.run.sha256
+          gh release upload "$TAG" \
+            THP-Gateway-linux-x64.run \
+            THP-Gateway-linux-x64.run.sha256 \
+            THP-Gateway-linux-x64.run.sigstore.json \
+            THP-Gateway-linux-x64.tar.gz \
+            THP-Gateway-linux-x64.tar.gz.sha256 \
+            SBOM.cdx.json \
+            --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'

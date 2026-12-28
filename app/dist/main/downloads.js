@@ -1,0 +1,638 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Downloads = exports.VARIANTS = void 0;
+const node_child_process_1 = require("node:child_process");
+const node_events_1 = require("node:events");
+const fs = __importStar(require("node:fs"));
+const fsp = __importStar(require("node:fs/promises"));
+const path = __importStar(require("node:path"));
+exports.VARIANTS = [];
+const WHISPER = { repo: 'ggerganov/whisper.cpp', revision: '5359861c739e955e79d9a303bcbc70fb988958b1' };
+exports.VARIANTS.push({ model: 'whisper', id: 'base', label: 'Whisper Base', note: '148 MB · fastest, good for clear speech', ...WHISPER, dir: 'base', files: [{ path: 'ggml-base.bin', bytes: 147951465, sha256: '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe' }] }, { model: 'whisper', id: 'small', label: 'Whisper Small', note: '488 MB · more accurate, still quick', ...WHISPER, dir: 'small', files: [{ path: 'ggml-small.bin', bytes: 487601967, sha256: '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b' }] }, { model: 'whisper', id: 'turbo', label: 'Whisper Large v3 Turbo', note: '574 MB · most accurate, slower on CPU', ...WHISPER, dir: 'turbo', files: [{ path: 'ggml-large-v3-turbo-q5_0.bin', bytes: 574041195, sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2' }] });
+exports.VARIANTS.push({ model: 'qwen-image-2.1-turbo', id: 'dit', label: 'Image model · 4-bit', note: '4.2 GB · Qwen-Image-2.1 Turbo, made for 8 GB graphics cards', repo: 'unsloth/Qwen-Image-2.1-Turbo-GGUF', revision: 'bd53e520a64472adaff780da0b2f2d7eb1605e30', dir: 'dit', files: [{ path: 'qwen-image-2.1-turbo-Q4_K_M.gguf', bytes: 4199565120, sha256: '8940e8b522af886e0c0f5afddf720e82dd223cb9a43580b5f61c4d740452ac20' }] }, { model: 'qwen-image-2.1-turbo', id: 'dit-q8', label: 'Image model · 8-bit', note: '7.6 GB · Qwen-Image-2.1 Turbo, sharper, for 12 GB graphics cards', repo: 'unsloth/Qwen-Image-2.1-Turbo-GGUF', revision: 'bd53e520a64472adaff780da0b2f2d7eb1605e30', dir: 'dit-q8', files: [{ path: 'qwen-image-2.1-turbo-Q8_0.gguf', bytes: 7640860480, sha256: '399d2ddc3636f36456e2f5bfa57187da4e38721bc046430317f42a9eab5b1712' }] }, { model: 'qwen-image-2.1-turbo', id: 'te', label: 'Prompt reader', note: '5.0 GB · Qwen3-VL 8B, 4-bit', repo: 'unsloth/Qwen3-VL-8B-Instruct-GGUF', revision: 'b93a7ee713758252c555be4210c00540df954dc2', dir: 'te', files: [{ path: 'Qwen3-VL-8B-Instruct-Q4_K_M.gguf', bytes: 5027785568, sha256: '108e7ff92b78eefd3db4741885104acba514255c11b617d3c7b197a5f46efe89' }] }, { model: 'qwen-image-2.1-turbo', id: 'vae', label: 'Image decoder', note: '676 MB · turns the result into pixels', repo: 'unsloth/Qwen-Image-2.1-FP8', revision: 'bb21a8ba7f0371c19ad1f72c82a5e8fc10f39939', dir: 'vae', files: [{ path: 'vae/qwen_image_2.1_vae_bf16.safetensors', bytes: 675508656, sha256: '71879ffd5321e6d10c3c87513e2b474b1252efa7f3dec2969214a9bf06a6dd5c' }] });
+exports.VARIANTS.push({
+    model: 'z-image-turbo',
+    id: 'z-dit',
+    label: 'Diffusion model · 4-bit',
+    note: '3.9 GB · Z-Image-Turbo, made for 8 GB graphics cards',
+    repo: 'unsloth/Z-Image-Turbo-GGUF',
+    revision: 'b40f712c569ecfff42f2307dcc43399ae1d71318',
+    dir: 'z-dit',
+    files: [{ path: 'z-image-turbo-Q4_K_M.gguf', bytes: 3850130496, sha256: '4ab6bceb1f0b82c9e725f123848018eac662a6fc1d467c019e13e701afb7b55c' }],
+}, {
+    model: 'z-image-turbo',
+    id: 'z-dit-q8',
+    label: 'Diffusion model · 8-bit',
+    note: '7.2 GB · Z-Image-Turbo, sharper, for 12 GB graphics cards',
+    repo: 'unsloth/Z-Image-Turbo-GGUF',
+    revision: 'b40f712c569ecfff42f2307dcc43399ae1d71318',
+    dir: 'z-dit-q8',
+    files: [{ path: 'z-image-turbo-Q8_0.gguf', bytes: 7224707136, sha256: 'f163d60b0eb427469510b8226243d196574a18139a2e40c017409cfbda95ecfe' }],
+}, {
+    model: 'z-image-turbo',
+    id: 'z-te',
+    label: 'Prompt reader',
+    note: '2.5 GB · Qwen3-4B, 4-bit',
+    repo: 'unsloth/Qwen3-4B-Instruct-2507-GGUF',
+    revision: 'a06e946bb6b655725eafa393f4a9745d460374c9',
+    dir: 'z-te',
+    files: [{ path: 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', bytes: 2497281120, sha256: '3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597' }],
+}, {
+    model: 'z-image-turbo',
+    id: 'z-vae',
+    label: 'Image decoder',
+    note: '335 MB · turns the result into pixels',
+    repo: 'Comfy-Org/Z-Image-Turbo',
+    revision: '6fc90a3b1b653e935a0d175e260736de25b84df5',
+    dir: 'z-vae',
+    files: [{ path: 'split_files/vae/ae.safetensors', bytes: 335304388, sha256: 'afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38' }],
+});
+exports.VARIANTS.push({
+    model: 'qwen4-35b-a3b',
+    id: 'unc-iq2_xs',
+    label: 'Uncensored · Compact 2-bit',
+    note: '24.5 GB · Qwen4 35B-A3B abliterated (UD-IQ2_XS), made for 16 GB RAM',
+    repo: 'SC117/Qwen4-35B-A3B-abliterated-UD-GGUF',
+    revision: 'f0341d188c5a9b7b1189705216afc071a94646c7',
+    dir: 'unc-iq2_xs',
+    files: [{ path: 'UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00001-of-00002.gguf', bytes: 12954108000, sha256: 'e26fdebdf2c17325c33a98760aabfa2f3f5e4ebcca2097b8b9c89f03ff2e4839' }, { path: 'UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00002-of-00002.gguf', bytes: 11520258240, sha256: '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4' }],
+}, {
+    model: 'qwen4-35b-a3b',
+    id: 'unc-q5_k_xl',
+    label: 'Uncensored · High 5-bit',
+    note: '43.2 GB · Qwen4 35B-A3B abliterated (UD-Q5_K_XL), made for 32 GB RAM',
+    repo: 'SC117/Qwen4-35B-A3B-abliterated-UD-GGUF',
+    revision: 'f0341d188c5a9b7b1189705216afc071a94646c7',
+    dir: 'unc-q5_k_xl',
+    files: [{ path: 'UD-Q5_K_XL/Qwen4-35B-A3B-abliterated-UD-Q5_K_XL-00001-of-00002.gguf', bytes: 27838636640, sha256: '2b7f55d6115eb64d3fefa73ff98a590feb1f52ea37ca2d0fb2fd1c43028e91f5' }, { path: 'UD-Q5_K_XL/Qwen4-35B-A3B-abliterated-UD-Q5_K_XL-00002-of-00002.gguf', bytes: 15360344256, sha256: '936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e' }],
+}, {
+    model: 'qwen4-35b-a3b',
+    id: 'unc-q8_k_xl',
+    label: 'Uncensored · Near-lossless 8-bit',
+    note: '62.3 GB · Qwen4 35B-A3B abliterated (UD-Q8_K_XL), made for 64 GB RAM',
+    repo: 'SC117/Qwen4-35B-A3B-abliterated-UD-GGUF',
+    revision: 'f0341d188c5a9b7b1189705216afc071a94646c7',
+    dir: 'unc-q8_k_xl',
+    files: [{ path: 'UD-Q8_K_XL/Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00001-of-00002.gguf', bytes: 40530169952, sha256: '547cc05a95fef0ba62db3e4fb516025509f27e09ee9f6f86fd031a3841ecd967' }, { path: 'UD-Q8_K_XL/Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00002-of-00002.gguf', bytes: 21760487616, sha256: '537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e' }],
+}, {
+    model: 'qwen4-35b-a3b',
+    id: 'unc-q4_k_m',
+    label: 'Uncensored · Standard 4-bit',
+    note: '35.2 GB · Qwen4 35B-A3B abliterated (UD-Q4_K_M), made for 24 GB RAM',
+    repo: 'SC117/Qwen4-35B-A3B-abliterated-UD-GGUF',
+    revision: 'f0341d188c5a9b7b1189705216afc071a94646c7',
+    dir: 'unc-q4_k_m',
+    files: [{ path: 'UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf', bytes: 23664328800, sha256: '93808e18f16e4b34ed3a40d016f1eaa4464e520ccc4b247cba1d842d71137f4a' }, { path: 'UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00002-of-00002.gguf', bytes: 11520258240, sha256: '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4' }],
+}, {
+    model: 'lfm2.5-8b-a1b',
+    id: 'unc-q4_k_m',
+    label: 'Uncensored · Q4_K_M',
+    note: '5.2 GB · LFM2.5 8B-A1B abliterated, made for 8 GB RAM',
+    repo: 'mradermacher/Huihui-LFM2.5-8B-A1B-abliterated-GGUF',
+    revision: 'e181738dcce253dc1dd14b57cc894661acc8abca',
+    dir: 'unc-q4_k_m',
+    files: [{ path: 'Huihui-LFM2.5-8B-A1B-abliterated.Q4_K_M.gguf', bytes: 5155565376, sha256: '7a757539fbc772ed4ebb3efd7dffb4c8bbca3a5484847285b66fc68390d49292' }],
+}, {
+    model: 'deepseek-v4.1-flash',
+    id: 'unc-ud-iq1_s',
+    label: 'Uncensored · UD-IQ1_S',
+    note: '233 GB · DeepSeek V4.1 Flash abliterated (UD-IQ1_S). The speed-up files of the base model are not included, so replies may start slower',
+    repo: 'huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-abliterated-GGUF',
+    revision: '7b26e8940a3041b479f1d328ab4450b42e79fd92',
+    dir: 'unc-ud-iq1_s',
+    files: [{ path: 'unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf', bytes: 5782368, sha256: '334a8fc65f282a19b6e9b1eaae0e87e2f4752f1455c2f819e6566b04d4bacef3' }, { path: 'unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00002-of-00005.gguf', bytes: 49120286048, sha256: 'a6a5889f11afa63fd6aecd173cdfbce7e792a924cdbd6dc83edcd47dcc9584f2' }, { path: 'unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00003-of-00005.gguf', bytes: 48899708320, sha256: '50b4586dd6dbcc10325223c60519cde77e3e93ebed400f4b49113e27ea921c64' }, { path: 'unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00004-of-00005.gguf', bytes: 24358546240, sha256: '389ee98fcaa99d103585c9bd869b8fbf9469b968697466a9b74333a79948481c' }, { path: 'unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00005-of-00005.gguf', bytes: 110595290592, sha256: '64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371' }],
+});
+const LEX = 'https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/';
+exports.VARIANTS.push({
+    model: 'kokoro',
+    id: 'v1',
+    label: 'Narrator voices',
+    note: '340 MB · US and UK, male and female, for videos',
+    repo: 'hexgrad/Kokoro-82M',
+    revision: 'f3ff3571791e39611d31c381e3a41a3af07b4987',
+    dir: 'v1',
+    files: [
+        { path: 'kokoro-v1_0.pth', bytes: 327212226, sha256: '496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4' },
+        { path: 'voices/am_michael.pt', bytes: 523435, sha256: '9a443b79a4b22489a5b0ab7c651a0bcd1a30bef675c28333f06971abbd47bd37' },
+        { path: 'voices/af_heart.pt', bytes: 523425, sha256: '0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382a102cb4ff' },
+        { path: 'voices/bm_george.pt', bytes: 523430, sha256: 'f1bc812213dc59774769e5c80004b13eeb79bd78130b11b2d7f934542dab811b' },
+        { path: 'voices/bf_emma.pt', bytes: 523420, sha256: 'd0a423deabf4a52b4f49318c51742c54e21bb89bbbe9a12141e7758ddb5da701' },
+        { path: 'us_gold.json', bytes: 3000469, sha256: 'dc414872a49a28ae6c141463d502fd945f3b2fde040484fdc47d00cc4612686f', url: LEX + 'us_gold.json' },
+        { path: 'us_silver.json', bytes: 3099517, sha256: 'de8f67be911bb6c659187b4a65fd966b6a30e56350e0f790d763210b053ac475', url: LEX + 'us_silver.json' },
+        { path: 'gb_gold.json', bytes: 2838552, sha256: '29e62f4b60261c88f7f3c2c7811ca3825978948090b72d2b27d565b729282f71', url: LEX + 'gb_gold.json' },
+        { path: 'gb_silver.json', bytes: 3663898, sha256: '48131e2d92ccc41655f4543e87e0f938e71463eb5a54be7f0693bb712ebb6bce', url: LEX + 'gb_silver.json' },
+    ],
+});
+const POLL_MS = 500;
+const SILENT_MS = 15_000;
+const STOP_MS = 12_000;
+const BLOCK = 4 << 20;
+const STOPPED = 'The download stopped by itself. Press Try again to go on where it left off.';
+const key = (v) => `${v.model}/${v.id}`;
+const total = (v) => v.files.reduce((s, f) => s + f.bytes, 0);
+const nameOf = (f) => path.basename(f.path);
+const ENDS = ['', '.sums', '.sha', '.part', '.part.sums', '.part.sha'];
+const MADE = /^(?:start-[0-9a-f]+\.(?:bin|new|tmp)|expert-usage\.(?:bin|tmp|new)|opening\.(?:bin|new|tmp))$/;
+function ownManifest(raw) {
+    try {
+        const m = JSON.parse(raw.replace(/^\uFEFF/, ''));
+        return m && typeof m.repo === 'string' && typeof m.revision === 'string' && Array.isArray(m.files) && m.files.every((f) => f && typeof f.sha256 === 'string') ? m : null;
+    }
+    catch {
+        return null;
+    }
+}
+const RUNNING = ['downloading', 'checking', 'verifying', 'preparing'];
+function fileUrl(v, f) {
+    return f.url ?? `https://huggingface.co/${v.repo}/resolve/${v.revision}/${f.path.split('/').map(encodeURIComponent).join('/')}`;
+}
+async function size(p) {
+    try {
+        return (await fsp.stat(p)).size;
+    }
+    catch {
+        return -1;
+    }
+}
+async function partDone(final, bytes) {
+    const have = await size(final + '.part');
+    if (have <= 0)
+        return 0;
+    let sums;
+    try {
+        sums = await fsp.readFile(final + '.part.sums');
+    }
+    catch {
+        return Math.min(have, bytes);
+    }
+    let done = 0;
+    for (let i = 0; i * 16 + 16 <= sums.length; i++) {
+        if (sums.readBigUInt64LE(i * 16) || sums.readBigUInt64LE(i * 16 + 8))
+            done += Math.min(BLOCK, bytes - i * BLOCK);
+    }
+    return Math.max(0, Math.min(done, bytes));
+}
+function alive(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (e) {
+        return e.code === 'EPERM';
+    }
+}
+class Downloads extends node_events_1.EventEmitter {
+    root;
+    catalogFile;
+    paths;
+    states = new Map();
+    live = new Map();
+    timer = null;
+    polling = false;
+    extra = null;
+    constructor(root, catalogFile, paths) {
+        super();
+        this.root = root;
+        this.catalogFile = catalogFile;
+        this.paths = paths;
+    }
+    extras() {
+        if (this.extra)
+            return this.extra;
+        try {
+            const raw = JSON.parse(fs.readFileSync(this.catalogFile(), 'utf8'));
+            this.extra = Array.isArray(raw) ? raw.filter((v) => v && typeof v.model === 'string' && typeof v.id === 'string' && Array.isArray(v.files)) : [];
+        }
+        catch {
+            this.extra = [];
+        }
+        return this.extra;
+    }
+    saveExtras() {
+        try {
+            fs.mkdirSync(path.dirname(this.catalogFile()), { recursive: true });
+            fs.writeFileSync(this.catalogFile(), JSON.stringify(this.extras(), null, 1));
+        }
+        catch {
+        }
+    }
+    all() {
+        return [...exports.VARIANTS, ...this.extras().filter((e) => !exports.VARIANTS.some((x) => x.model === e.model && x.id === e.id))];
+    }
+    register(v) {
+        if (!/^[A-Za-z0-9._-]+$/.test(v.model) || !/^[A-Za-z0-9._-]+$/.test(v.id) || !/^[A-Za-z0-9._-]+$/.test(v.dir))
+            throw new Error('bad variant name');
+        if (exports.VARIANTS.some((x) => x.model === v.model && x.id === v.id))
+            return;
+        const list = this.extras();
+        const i = list.findIndex((x) => x.model === v.model && x.id === v.id);
+        if (i >= 0)
+            list[i] = v;
+        else
+            list.push(v);
+        this.saveExtras();
+    }
+    unregister(model, variant) {
+        const list = this.extras();
+        const i = list.findIndex((x) => x.model === model && x.id === variant);
+        if (i >= 0) {
+            list.splice(i, 1);
+            this.saveExtras();
+        }
+    }
+    async traces(dir, names) {
+        const files = new Set();
+        for (const n of names)
+            for (const end of ENDS)
+                files.add(path.join(dir, n + end));
+        if (ownManifest(await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8').catch(() => '')))
+            for (const n of ['manifest.json', 'manifest.json.tmp', 'manifest.json.new'])
+                files.add(path.join(dir, n));
+        for (const n of await fsp.readdir(dir).catch(() => []))
+            if (MADE.test(n))
+                files.add(path.join(dir, n));
+        const pack = path.join(dir, 'dense');
+        const packed = names.includes('drafter.bin') ? await fsp.readdir(pack).catch(() => []) : [];
+        for (const n of packed)
+            files.add(path.join(pack, n));
+        return { files: [...files], empty: [...(packed.length ? [pack] : []), dir, path.dirname(dir)] };
+    }
+    async ownFiles(root = this.root()) {
+        const dirs = new Map();
+        const add = (dir, names) => {
+            const had = dirs.get(dir) ?? new Set();
+            for (const n of names)
+                had.add(n);
+            dirs.set(dir, had);
+        };
+        for (const v of this.all())
+            add(path.join(root, v.model, v.dir), v.files.map(nameOf));
+        const folders = async (p) => (await fsp.readdir(p, { withFileTypes: true }).catch(() => [])).filter((d) => d.isDirectory()).map((d) => path.join(p, d.name));
+        for (const model of await folders(root)) {
+            for (const dir of await folders(model)) {
+                const m = ownManifest(await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8').catch(() => ''));
+                if (m)
+                    add(dir, m.files.map((f) => f.file).filter((n) => typeof n === 'string' && n !== '..' && n !== '.' && n === path.basename(n)));
+            }
+        }
+        const out = { files: [], empty: [] };
+        for (const [dir, names] of dirs) {
+            const t = await this.traces(dir, [...names]);
+            out.files.push(...t.files);
+            out.empty.push(...t.empty);
+        }
+        return out;
+    }
+    folder(model, variant) {
+        const v = this.find(model, variant);
+        return v ? this.dirOf(v) : null;
+    }
+    find(model, variant) {
+        return this.all().find((v) => v.model === model && v.id === variant);
+    }
+    dirOf(v) {
+        return path.join(this.root(), v.model, v.dir);
+    }
+    jobOf(v) {
+        return path.join(this.paths.home(), `${v.model}__${v.id}.json`);
+    }
+    async readManifest(v) {
+        try {
+            const raw = (await fsp.readFile(path.join(this.dirOf(v), 'manifest.json'), 'utf8')).replace(/^\uFEFF/, '');
+            const m = JSON.parse(raw);
+            return m && Array.isArray(m.files) ? m : null;
+        }
+        catch {
+            return null;
+        }
+    }
+    async isVerified(v, f, m) {
+        if (!m || !m.files.some((x) => x.file === nameOf(f) && x.sha256 === f.sha256 && x.bytes === f.bytes))
+            return false;
+        return (await size(path.join(this.dirOf(v), nameOf(f)))) === f.bytes;
+    }
+    base(v) {
+        return { model: v.model, variant: v.id, label: v.label, note: v.note, status: 'missing', done: 0, total: total(v), speed: 0, error: null, wait: null, room: null, dir: this.dirOf(v), drafter: !!v.drafter };
+    }
+    async scan(v) {
+        const now = this.live.get(key(v));
+        if (now)
+            return now.state;
+        const before = this.states.get(key(v));
+        const m = await this.readManifest(v);
+        let done = 0;
+        let complete = true;
+        for (const f of v.files) {
+            if (await this.isVerified(v, f, m)) {
+                done += f.bytes;
+                continue;
+            }
+            complete = false;
+            done += await partDone(path.join(this.dirOf(v), nameOf(f)), f.bytes);
+        }
+        const s = { ...this.base(v), done, status: (complete ? 'done' : done > 0 ? 'paused' : 'missing') };
+        if (before?.status === 'error' && !complete) {
+            s.status = 'error';
+            s.error = before.error;
+            s.room = before.room;
+        }
+        this.states.set(key(v), s);
+        return s;
+    }
+    async list() {
+        return Promise.all(this.all().map((v) => this.scan(v)));
+    }
+    busy() {
+        return this.live.size > 0;
+    }
+    tell(s) {
+        this.emit('state', { ...s });
+    }
+    report(v) {
+        try {
+            const r = JSON.parse(fs.readFileSync(this.jobOf(v) + '.status', 'utf8'));
+            return r && typeof r.beat === 'number' && typeof r.status === 'string' ? r : null;
+        }
+        catch {
+            return null;
+        }
+    }
+    clear(v) {
+        for (const end of ['', '.status', '.stop', '.new', '.status.new', '.lock']) {
+            try {
+                fs.rmSync(this.jobOf(v) + end, { force: true });
+            }
+            catch {
+            }
+        }
+    }
+    helper() {
+        const engine = this.paths.engine();
+        const st = fs.statSync(engine);
+        const dir = this.paths.home();
+        const end = process.platform === 'win32' ? '.exe' : '';
+        const name = `lmx-download-${Math.round(st.mtimeMs).toString(36)}${end}`;
+        const exe = path.join(dir, name);
+        fs.mkdirSync(dir, { recursive: true });
+        if (!fs.existsSync(exe) || fs.statSync(exe).size !== st.size) {
+            for (const old of fs.readdirSync(dir)) {
+                if (!old.startsWith('lmx-download-') || old === name)
+                    continue;
+                try {
+                    fs.rmSync(path.join(dir, old), { force: true });
+                }
+                catch {
+                }
+            }
+            fs.copyFileSync(engine, exe + '.new');
+            if (process.platform !== 'win32')
+                fs.chmodSync(exe + '.new', 0o755);
+            fs.renameSync(exe + '.new', exe);
+        }
+        return exe;
+    }
+    launch(l) {
+        const env = { ...process.env };
+        if (env.APPIMAGE)
+            delete env.LD_LIBRARY_PATH;
+        const child = (0, node_child_process_1.spawn)(this.helper(), ['download', this.jobOf(l.variant)], { detached: true, stdio: 'ignore', windowsHide: true, cwd: this.paths.home(), env });
+        child.on('error', () => {
+            l.tries = 99;
+            l.heard = 0;
+        });
+        child.unref();
+        l.heard = Date.now();
+    }
+    track(v, s) {
+        const l = { variant: v, state: s, since: Date.now(), beat: 0, heard: Date.now(), tries: 0, stopping: 0 };
+        this.live.set(key(v), l);
+        this.states.set(key(v), s);
+        this.watch();
+        return l;
+    }
+    watch() {
+        if (this.timer)
+            return;
+        this.timer = setInterval(() => {
+            if (this.polling)
+                return;
+            this.polling = true;
+            void this.poll().finally(() => (this.polling = false));
+        }, POLL_MS);
+    }
+    async poll() {
+        for (const l of [...this.live.values()]) {
+            const r = this.report(l.variant);
+            const now = Date.now();
+            if (r && r.beat !== l.beat) {
+                l.beat = r.beat;
+                l.heard = now;
+                if (r.status === 'done' || r.status === 'error' || r.status === 'paused') {
+                    await this.finish(l, r.status, r.error);
+                    continue;
+                }
+                Object.assign(l.state, { status: r.status, done: r.done, total: r.total, speed: r.speed, wait: r.note, error: null });
+                this.tell(l.state);
+            }
+            else if (l.stopping && (now - l.stopping > STOP_MS || (r && !alive(r.pid)))) {
+                await this.finish(l, 'paused', null);
+            }
+            else if (now - l.heard > SILENT_MS) {
+                if (r && alive(r.pid) && now - l.heard < 6 * SILENT_MS)
+                    continue;
+                l.tries += 1;
+                if (l.tries > 3) {
+                    await this.finish(l, 'error', STOPPED);
+                    continue;
+                }
+                try {
+                    this.launch(l);
+                }
+                catch {
+                    await this.finish(l, 'error', STOPPED);
+                }
+            }
+        }
+        if (!this.live.size && this.timer) {
+            clearInterval(this.timer);
+            this.timer = null;
+        }
+    }
+    async finish(l, status, error, room = null) {
+        this.live.delete(key(l.variant));
+        this.states.delete(key(l.variant));
+        this.clear(l.variant);
+        const s = await this.scan(l.variant);
+        if (status === 'error') {
+            s.status = 'error';
+            s.error = error ?? STOPPED;
+            s.room = room;
+        }
+        this.tell(s);
+    }
+    async resume() {
+        for (const v of this.all()) {
+            if (this.live.has(key(v)) || !fs.existsSync(this.jobOf(v)))
+                continue;
+            const r = this.report(v);
+            if (r && (r.status === 'done' || r.status === 'paused' || r.status === 'error')) {
+                this.clear(v);
+                this.tell(await this.scan(v));
+                continue;
+            }
+            const s = { ...(await this.scan(v)), status: 'checking', error: null };
+            const l = this.track(v, s);
+            this.tell(s);
+            if (r && Date.now() - r.beat < SILENT_MS && alive(r.pid))
+                continue;
+            try {
+                this.launch(l);
+            }
+            catch {
+                await this.finish(l, 'error', STOPPED);
+            }
+        }
+    }
+    drafter(model) {
+        return this.all().find((v) => v.model === model && v.drafter)?.id ?? null;
+    }
+    pause(model, variant) {
+        const l = this.live.get(`${model}/${variant}`);
+        if (!l || l.stopping)
+            return;
+        l.stopping = Date.now();
+        try {
+            fs.writeFileSync(this.jobOf(l.variant) + '.stop', '');
+        }
+        catch {
+        }
+    }
+    pauseAll() {
+        for (const l of [...this.live.values()])
+            this.pause(l.variant.model, l.variant.id);
+    }
+    async stopped(k) {
+        const until = Date.now() + STOP_MS + 2000;
+        while (this.live.has(k) && Date.now() < until)
+            await new Promise((r) => setTimeout(r, 100));
+    }
+    async repair(model) {
+        for (const v of this.all().filter((x) => x.model === model)) {
+            if ((await this.scan(v)).status === 'done')
+                await this.start(v.model, v.id, true);
+        }
+    }
+    async remove(model, variant) {
+        const v = this.find(model, variant);
+        if (!v)
+            return;
+        this.pause(model, variant);
+        await this.stopped(key(v));
+        const dir = this.dirOf(v);
+        let failed = false;
+        const drop = async (target) => {
+            try {
+                await fsp.rm(target, { force: true });
+            }
+            catch {
+                failed = true;
+            }
+        };
+        const own = await this.traces(dir, v.files.map(nameOf));
+        for (const f of own.files)
+            await drop(f);
+        if (!failed)
+            for (const p of own.empty)
+                await fsp.rmdir(p).catch(() => { });
+        this.states.delete(key(v));
+        const s = await this.scan(v);
+        if (!failed && !exports.VARIANTS.includes(v)) {
+            this.unregister(model, variant);
+            s.status = 'missing';
+            this.emit('removed', { model, variant });
+        }
+        if (failed) {
+            s.status = 'error';
+            s.error = 'Some files are still in use. Turn the model off, then try again.';
+        }
+        this.tell(s);
+    }
+    async start(model, variant, recheck = false) {
+        const v = this.find(model, variant);
+        if (!v || this.live.has(key(v)))
+            return;
+        this.states.delete(key(v));
+        const s = await this.scan(v);
+        if (this.live.has(key(v)))
+            return;
+        if (s.status === 'done' && !recheck) {
+            this.tell(s);
+            return;
+        }
+        Object.assign(s, { status: 'checking', speed: 0, error: null, wait: null, room: null });
+        const l = this.track(v, s);
+        this.tell(s);
+        const fail = async (msg, room = null) => this.finish(l, 'error', msg, room);
+        try {
+            await fsp.mkdir(this.dirOf(v), { recursive: true });
+            const need = Math.max(0, s.total - s.done) + (v.spare ?? 0);
+            const st = await fsp.statfs(this.dirOf(v));
+            const free = Number(st.bavail) * Number(st.bsize);
+            if (free < need + 1e9) {
+                await fail(`Not enough disk space. This needs ${((need + 1e9) / 1e9).toFixed(1)} GB free and the drive has ${(free / 1e9).toFixed(1)} GB.`, { need: need + 1e9, free });
+                await fsp.rmdir(this.dirOf(v)).catch(() => { });
+                await fsp.rmdir(path.dirname(this.dirOf(v))).catch(() => { });
+                return;
+            }
+            await fsp.mkdir(this.paths.home(), { recursive: true });
+            this.clear(v);
+            const job = { model: v.model, variant: v.id, dir: this.dirOf(v), repo: v.repo, revision: v.revision, after: v.after ?? '', app: this.paths.app(), recheck, files: v.files.map((f) => ({ name: nameOf(f), url: fileUrl(v, f), bytes: f.bytes, sha256: f.sha256 })) };
+            await fsp.writeFile(this.jobOf(v) + '.new', JSON.stringify(job, null, 1));
+            await fsp.rename(this.jobOf(v) + '.new', this.jobOf(v));
+            if (l.stopping) {
+                await this.finish(l, 'paused', null);
+                return;
+            }
+            this.launch(l);
+        }
+        catch (e) {
+            const err = e;
+            const denied = err.syscall === 'mkdir' || err.syscall === 'statfs' || err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'UNKNOWN';
+            await fail(denied ? `THP Gateway could not write to ${path.dirname(this.dirOf(v))}. Choose another model folder in Settings, then try again.` : err.message || String(e));
+        }
+    }
+}
+exports.Downloads = Downloads;

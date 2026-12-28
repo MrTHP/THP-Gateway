@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.6.0
+
+- **Licence et attribution rétablies** : `LICENSE` porte de nouveau le copyright
+  LocalMaxxer (MIT) à côté de celui des modifications THP Gateway ; nouveau
+  `NOTICE.md` (LocalMaxxer, Electron/Chromium, engine, stable-diffusion.cpp,
+  ggml, bibliothèques tierces, licences de chaque modèle téléchargé) embarqué
+  dans l'installation (`resources/app/LICENSE`, `resources/app/NOTICE.md`,
+  `resources/sd/*.txt`).
+- **Source complète dans le dépôt** : `app/` (source livrée, JS non minifié),
+  `engine/` (moteur Rust+Vulkan de LocalMaxxer v0.3.0, non modifié),
+  `uninstall.sh`, `scripts/package-linux.sh` (construction depuis un clone
+  propre : Electron 45.4.1 et lot stable-diffusion.cpp épinglés par SHA-256,
+  liste explicite de fichiers, scan de secrets, SBOM), `tests/run.mjs` et CI
+  GitHub Actions. `build-installer.sh` (qui copiait l'app installée) et
+  `installer_orig.sh` sont supprimés.
+- **Sécurité** : plus aucun repli `--no-sandbox` — l'installeur s'arrête si la
+  règle AppArmor `userns` ne peut pas être installée en donnant les commandes
+  exactes ; vérification Sigstore/Cosign obligatoire (sans clé, OIDC GitHub
+  Actions) de l'installeur avant toute installation ou mise à jour, échec fermé
+  si la signature manque ou est invalide.
+- **Nettoyage Linux uniquement** : suppression de la branche macOS
+  (`LocalMaxxer-macos-arm64.dmg`, `org.localmaxxer.app`), des restes Windows,
+  des variables `LMX_*` de l'installeur (renommées `THPG_*`) et du forçage
+  `--ozone-platform=x11` ; `update.js` limité à Linux.
+- **Documentation** : Linux uniquement pour l'instant, prérequis matériel
+  détaillés par modèle, avertissement sur les 233 Go de DeepSeek V4.1 Flash,
+  catalogue uniquement non censuré assumé, SBOM et procédure de vérification.
+
 ## 1.5.0
 
 - Positionnement « portail IA non censuré » : le catalogue de téléchargement ne contient plus que les modèles de discussion abliterés (variantes filtrées Qwen4, LFM, DeepSeek retirées, ainsi que le drafter Turbo et les fichiers d'accélération DeepSeek de base). L'assistant de démarrage, les paliers de RAM et le sélecteur de modèle ne proposent et n'affichent que les versions non censurées.

@@ -1,12 +1,21 @@
 #!/bin/sh
+# THP Gateway installer for Linux x86_64 (glibc 2.35+, AVX2, Vulkan).
+#
+# The payload is embedded at the end of this file and is verified with
+# Sigstore (Cosign, keyless GitHub Actions OIDC) before anything is unpacked.
+# There is no way to skip signature verification and no --no-sandbox fallback.
 set -eu
 
-REPO="${LMX_REPO:-MrTHP/THP-Gateway}"
-BASE="${LMX_BASE_URL:-https://github.com/$REPO/releases/latest/download}"
+VERSION=__VERSION__
+REPO="${THPG_REPO:-MrTHP/THP-Gateway}"
+VERSION_BASE="${THPG_RELEASES_URL:-https://github.com/$REPO/releases/download/v$VERSION}"
 GLSLANG_VERSION=16.6.0
 NODE_VERSION=26.15.0
-PAYLOAD_BYTES=128759833
-PAYLOAD_SHA256=a4fbc364fe019ac76d5eccd0c188b2671707f15d57134f61f01b858e2510118b
+COSIGN_VERSION=2.4.3
+COSIGN_SHA256=caaad125acef1cb81d58dcdc454a1e429d09a750d1e9e2b3ed1aed8964454708
+SIG_BUNDLE=THP-Gateway-linux-x64.run.sigstore.json
+PAYLOAD_BYTES=0
+PAYLOAD_SHA256=
 
 say() { printf '  %s\n' "$*"; }
 note() { printf '  \033[2m%s\033[0m\n' "$*"; }
@@ -26,6 +35,59 @@ ask() {
   printf '  %s [Y/n] ' "$1" >/dev/tty
   read -r a </dev/tty || return 1
   case "$a" in n*|N*) return 1 ;; *) return 0 ;; esac
+}
+
+cosign_bin() {
+  if [ -n "${THPG_COSIGN:-}" ]; then
+    [ -x "$THPG_COSIGN" ] || die "THPG_COSIGN=$THPG_COSIGN is not executable."
+    printf '%s\n' "$THPG_COSIGN"
+    return 0
+  fi
+  if have cosign; then command -v cosign; return 0; fi
+  if [ ! -x "$tmp/cosign" ]; then
+    say "Downloading cosign $COSIGN_VERSION (signature verifier, about 120 MB)..."
+    fetch "https://github.com/sigstore/cosign/releases/download/v$COSIGN_VERSION/cosign-linux-amd64" "$tmp/cosign" \
+      || die "Could not download cosign. Install it with your package manager (apt/dnf/pacman cosign) or set THPG_COSIGN, then run this installer again."
+    [ "$(sha256_of "$tmp/cosign")" = "$COSIGN_SHA256" ] || die "The cosign download failed its checksum. Nothing was installed."
+    chmod 755 "$tmp/cosign"
+  fi
+  printf '%s\n' "$tmp/cosign"
+}
+
+sig_bundle() {
+  # $1: optional explicit bundle path (required for local tarballs)
+  if [ -n "${1:-}" ]; then
+    [ -f "$1" ] || die "Signature bundle $1 does not exist. Nothing was installed."
+    printf '%s\n' "$1"
+    return 0
+  fi
+  if [ -n "${THPG_SIGSTORE_BUNDLE:-}" ]; then
+    [ -f "$THPG_SIGSTORE_BUNDLE" ] || die "THPG_SIGSTORE_BUNDLE=$THPG_SIGSTORE_BUNDLE does not exist. Nothing was installed."
+    printf '%s\n' "$THPG_SIGSTORE_BUNDLE"
+    return 0
+  fi
+  b="$tmp/sigstore.json"
+  if [ ! -f "$b" ]; then
+    fetch "$VERSION_BASE/$SIG_BUNDLE" "$b" 2>/dev/null \
+      || die "No Sigstore signature found for THP Gateway $VERSION ($VERSION_BASE/$SIG_BUNDLE).
+  Nothing was installed. Download the release files again from https://github.com/$REPO/releases/tag/v$VERSION"
+  fi
+  printf '%s\n' "$b"
+}
+
+verify_signature() {
+  file="$1"; label="$2"; explicit_bundle="${3:-}"
+  c="$(cosign_bin)"
+  b="$(sig_bundle "$explicit_bundle")"
+  say "Verifying the $label's Sigstore signature..."
+  if ! "$c" verify-blob --bundle "$b" \
+      --certificate-identity-regexp "^https://github\.com/$REPO/\.github/workflows/release\.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)$" \
+      --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+      "$file" >/dev/null 2>"$tmp/sig.err"; then
+    sed 's/^/    /' "$tmp/sig.err" >&2
+    die "The $label's signature is missing or invalid. Nothing was installed."
+  fi
+  say "Signature verified ($label, built by GitHub Actions for $REPO)."
 }
 
 build_from_source() {
@@ -61,7 +123,7 @@ build_from_source() {
     PATH="$tools/node/bin:$PATH"
   fi
 
-  g="${LMX_GLSLANG:-}"
+  g="${THPG_GLSLANG:-}"
   if [ -z "$g" ]; then
     say "Downloading glslang $GLSLANG_VERSION for the build..."
     gf="glslang-$GLSLANG_VERSION-linux-x86_64-release.tar.gz"; gs=2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce
@@ -71,41 +133,79 @@ build_from_source() {
     tar -xzf "$tmp/glslang.tgz" -C "$tools/glslang"
     g="$tools/glslang/bin/glslang"
   fi
-  LMX_GLSLANG="$g"
-  export PATH LMX_GLSLANG
+  THPG_GLSLANG="$g"
+  export PATH THPG_GLSLANG
 
-  if [ -n "${LMX_SRC:-}" ]; then
-    src="$LMX_SRC"
+  if [ -n "${THPG_SRC:-}" ]; then
+    src="$THPG_SRC"
   else
     say "Downloading the source..."
-    fetch "https://github.com/$REPO/archive/refs/heads/${LMX_BRANCH:-main}.tar.gz" "$tmp/src.tgz" || die "Could not download the source from https://github.com/$REPO"
+    fetch "https://github.com/$REPO/archive/refs/heads/${THPG_BRANCH:-main}.tar.gz" "$tmp/src.tgz" || die "Could not download the source from https://github.com/$REPO"
     mkdir -p "$tmp/src"
     tar -xzf "$tmp/src.tgz" -C "$tmp/src" --strip-components=1
     src="$tmp/src"
   fi
-  say "Building THP Gateway. This takes a few minutes..."
-  if ! LMX_ROOT="$src" LMX_OUT="$tmp/out" bash "$src/scripts/package-linux.sh" >"$tmp/build.log" 2>&1; then
+  say "Building THP Gateway from source. This takes a few minutes..."
+  if ! THPG_ROOT="$src" THPG_OUT="$tmp/out" THPG_SKIP_TESTS=1 bash "$src/scripts/package-linux.sh" >"$tmp/build.log" 2>&1; then
     tail -40 "$tmp/build.log" >&2
     die "The build failed (the end of its log is above)."
   fi
   cp "$tmp/out/$asset" "$pkg"
-  built=1
+}
+
+apparmor_profile() {
+  printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\n# Lets THP Gateway (Electron/Chromium) create the user namespaces its\n# sandbox needs. It does not disable the sandbox: Chromium still confines\n# its renderer and utility processes.\nprofile thp-gateway "%s/thp-gateway" flags=(unconfined) {\n  userns,\n\n  include if exists <local/thp-gateway>\n}\n' "$1"
+}
+
+# On Linux systems that restrict unprivileged user namespaces (Ubuntu 24.04+,
+# Debian 13+, Fedora), Chromium's sandbox needs an AppArmor rule for the binary.
+# The installer refuses to continue without it: running with --no-sandbox would
+# disable the sandbox for every Electron process and is never an acceptable
+# production fallback.
+ensure_sandbox() {
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] || return 0
+  prof=/etc/apparmor.d/thp-gateway
+  if [ -f "$prof" ] && grep -qF "\"$dir/thp-gateway\"" "$prof"; then return 0; fi
+  profile="$(apparmor_profile "$dir")"
+  {
+    say "This Linux blocks app sandboxes unless AppArmor has a rule for the app."
+    say "Chrome, VS Code and other Electron apps ship the same user-namespace rule."
+  }
+  if [ -z "${THPG_NO_SUDO:-}" ] && have sudo && { [ -x /usr/sbin/apparmor_parser ] || [ -x /sbin/apparmor_parser ]; } \
+    && ask "Add that AppArmor rule for THP Gateway now? It asks for your password once."; then
+    printf '%s' "$profile" >"$tmp/aa"
+    if sudo install -m 644 "$tmp/aa" "$prof" && sudo apparmor_parser -r "$prof"; then
+      say "Added the AppArmor rule."
+      return 0
+    fi
+    warn "Could not install the AppArmor rule."
+  fi
+  saved="${XDG_CACHE_HOME:-$HOME/.cache}/thp-gateway-apparmor"
+  mkdir -p "$(dirname "$saved")"
+  printf '%s' "$profile" >"$saved"
+  die "THP Gateway cannot start its Chromium sandbox on this system, and it will not run with --no-sandbox.
+  Nothing was installed. The AppArmor rule it needs was written to:
+      $saved
+  Install it with these two commands, then run this installer again:
+      sudo install -m 644 \"$saved\" $prof
+      sudo apparmor_parser -r $prof"
 }
 
 install_linux() {
   share="${XDG_DATA_HOME:-$HOME/.local/share}"
-  dir="${LMX_INSTALL_DIR:-$share/THP Gateway/app}"
+  dir="${THPG_INSTALL_DIR:-$share/THP Gateway/app}"
   bin="$HOME/.local/bin"
+  ensure_sandbox
   say "Unpacking..."
   mkdir -p "$tmp/x"
   tar -xzf "$pkg" -C "$tmp/x"
   [ -x "$tmp/x/THP Gateway/thp-gateway" ] || die "The download does not look like a THP Gateway build."
   if ! "$tmp/x/THP Gateway/resources/engine/lmx-engine" simulate 6.8 16 272 45 13 >/dev/null 2>"$tmp/eng.err"; then
     die "The THP Gateway engine cannot run on this Linux: $(head -1 "$tmp/eng.err")
-  Update your distribution, or build from source with: curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | LMX_FROM_SOURCE=1 sh"
+  Update your distribution, or build from source with: curl -fsSL https://raw.githubusercontent.com/$REPO/main/installer_head.sh | THPG_FROM_SOURCE=1 sh"
   fi
   if [ -e "$dir" ] && [ ! -x "$dir/thp-gateway" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-    die "$dir already exists and is not a THP Gateway install. Pick another folder with LMX_INSTALL_DIR."
+    die "$dir already exists and is not a THP Gateway install. Pick another folder with THPG_INSTALL_DIR."
   fi
   if pgrep -f "$dir/" >/dev/null 2>&1; then
     say "Closing the running THP Gateway..."
@@ -115,37 +215,15 @@ install_linux() {
   fi
   mkdir -p "$(dirname "$dir")"
   if [ -e "$dir.old" ]; then
-    [ -x "$dir.old/thp-gateway" ] || [ -z "${LMX_INSTALL_DIR:-}" ] || die "$dir.old is not a THP Gateway folder. Move it away, then try again."
+    [ -x "$dir.old/thp-gateway" ] || [ -z "${THPG_INSTALL_DIR:-}" ] || die "$dir.old is not a THP Gateway folder. Move it away, then try again."
     rm -rf "$dir.old"
   fi
   if [ -e "$dir" ]; then mv "$dir" "$dir.old"; fi
   mv "$tmp/x/THP Gateway" "$dir"
   rm -rf "$dir.old"
 
-  flags=""
-  if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
-    prof=/etc/apparmor.d/thp-gateway
-    if [ -f "$prof" ] && grep -qF "\"$dir/thp-gateway\"" "$prof"; then
-      :
-    elif [ -z "${LMX_NO_SUDO:-}" ] && have sudo && { [ -x /usr/sbin/apparmor_parser ] || [ -x /sbin/apparmor_parser ]; } \
-      && say "Your Linux blocks app sandboxes unless AppArmor has a rule for the app (VS Code and Chrome use the same rule)." \
-      && ask "Add that rule for THP Gateway now? It asks for your password once."; then
-      printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile thp-gateway "%s/thp-gateway" flags=(unconfined) {\n  userns,\n\n  include if exists <local/thp-gateway>\n}\n' "$dir" >"$tmp/aa"
-      if sudo install -m 644 "$tmp/aa" "$prof" && sudo apparmor_parser -r "$prof"; then
-        say "Added the AppArmor rule."
-      else
-        flags=" --no-sandbox"
-      fi
-    else
-      flags=" --no-sandbox"
-    fi
-    if [ -n "$flags" ]; then
-      warn "THP Gateway will run without Chromium's sandbox. Run this installer again and allow the AppArmor rule to turn it on."
-    fi
-  fi
-
   mkdir -p "$bin"
-  printf '#!/bin/sh\nexec "%s/thp-gateway"%s ${DISPLAY:+--ozone-platform=x11} "$@"\n' "$dir" "$flags" >"$bin/thp-gateway"
+  printf '#!/bin/sh\nexec "%s/thp-gateway" "$@"\n' "$dir" >"$bin/thp-gateway"
   chmod 755 "$bin/thp-gateway"
   icons="$share/icons/hicolor/256x256/apps"
   apps="$share/applications"
@@ -156,7 +234,7 @@ install_linux() {
 Type=Application
 Name=THP Gateway
 GenericName=Local AI
-Comment=Fast local AI for 8 GB GPUs
+Comment=Local AI for Linux: offline chat, images and agent tools
 Exec="$bin/thp-gateway" %U
 Icon=$icons/thp-gateway.png
 Terminal=false
@@ -180,92 +258,38 @@ EOF
   fi
 
   echo
-  printf '  \033[32mInstalled to %s\033[0m\n' "$dir"
+  printf '  \033[32mInstalled THP Gateway %s to %s\033[0m\n' "$VERSION" "$dir"
   say "Open it from the app menu, the desktop icon, or the thp-gateway command."
   case ":$PATH:" in *":$bin:"*) ;; *) note "(~/.local/bin is not on your PATH yet; it will be after you log in again.)" ;; esac
   say "Uninstall any time with: sh \"$dir/uninstall.sh\""
   echo
-  if [ -z "${LMX_NO_LAUNCH:-}" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+  if [ -z "${THPG_NO_LAUNCH:-}" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
     say "Opening THP Gateway..."
     (cd "$HOME" && nohup "$bin/thp-gateway" >/dev/null 2>&1 &)
   fi
 }
 
-install_macos() {
-  [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ] || die "THP Gateway needs a Mac with Apple Silicon (M1 or newer). Intel Macs are not supported."
-  [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || die "THP Gateway needs macOS 13 or newer. Update macOS, then try again."
-  say "Detected a Mac with Apple Silicon."
-  tmp="$(mktemp -d)"
-  trap 'hdiutil detach -quiet "$tmp/vol" 2>/dev/null; rm -rf "$tmp"' EXIT
-  trap 'exit 130' INT TERM
-  asset=LocalMaxxer-macos-arm64.dmg
-  pkg="$tmp/$asset"
-  if [ -n "${LMX_DMG:-}" ]; then
-    [ -f "$LMX_DMG" ] || die "$LMX_DMG does not exist."
-    cp "$LMX_DMG" "$pkg"
-    if [ -f "$LMX_DMG.sha256" ]; then cp "$LMX_DMG.sha256" "$tmp/sum"; fi
-  else
-    say "Downloading the latest release..."
-    fetch "$BASE/$asset" "$pkg" || die "Could not download THP Gateway. Check your connection, then try again."
-    fetch "$BASE/$asset.sha256" "$tmp/sum" || die "Could not download the checksum. Nothing was installed."
-  fi
-  if [ -f "$tmp/sum" ]; then
-    [ "$(sha256_of "$pkg")" = "$(cut -d' ' -f1 "$tmp/sum")" ] || die "The download does not match its SHA-256 checksum. Nothing was installed."
-    say "Checksum verified."
-  fi
-  mkdir -p "$tmp/vol"
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$tmp/vol" "$pkg" || die "The download could not be opened."
-  ours() { [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null)" = org.localmaxxer.app ]; }
-  ours "$tmp/vol/THP Gateway.app" || die "The download does not look like THP Gateway."
-  dest="${LMX_INSTALL_DIR:-/Applications/THP Gateway.app}"
-  if [ -z "${LMX_INSTALL_DIR:-}" ] && [ ! -w /Applications ]; then dest="$HOME/Applications/THP Gateway.app"; fi
-  mkdir -p "$(dirname "$dest")"
-  if [ -e "$dest" ] && ! ours "$dest"; then die "$dest already exists and is not THP Gateway. Move it away, then try again."; fi
-  say "Installing..."
-  ditto "$tmp/vol/THP Gateway.app" "$tmp/THP Gateway.app"
-  if pgrep -f "$dest/Contents/" >/dev/null 2>&1; then
-    say "Closing the running THP Gateway..."
-    pkill -f "$dest/Contents/" 2>/dev/null || true
-    sleep 2
-    pkill -9 -f "$dest/Contents/" 2>/dev/null || true
-  fi
-  if [ -e "$dest" ]; then mv "$dest" "$tmp/old.app"; fi
-  mv "$tmp/THP Gateway.app" "$dest" || { [ -e "$tmp/old.app" ] && mv "$tmp/old.app" "$dest"; die "Could not write to $(dirname "$dest")."; }
-  echo
-  printf '  \033[32mInstalled to %s\033[0m\n' "$dest"
-  say "Uninstall any time with: bash \"$dest/Contents/Resources/uninstall.sh\""
-  echo
-  if [ -z "${LMX_NO_LAUNCH:-}" ]; then
-    say "Opening THP Gateway..."
-    open "$dest" || true
-  fi
-}
+printf '\n  \033[33mTHP Gateway\033[0m  local, uncensored AI for Linux  %s\n\n' "$VERSION"
 
-printf '\n  \033[33mTHP Gateway\033[0m  fast local AI for 8 GB GPUs\n\n'
+[ "$(uname -s)" = Linux ] || die "THP Gateway is available for Linux only for now (macOS and Windows are not supported yet). Nothing was installed."
 
-os="$(uname -s)"
 arch="$(uname -m)"
-case "$arch" in x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; esac
-case "$os" in
-  Linux) ;;
-  Darwin)
-    install_macos
-    exit 0 ;;
-  *) die "This installer is for Linux. On Windows, run this in PowerShell:
-    irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;
+case "$arch" in
+  x86_64|amd64) arch=x64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) die "Unsupported processor architecture: $arch. THP Gateway currently needs Linux x86_64 with AVX2." ;;
 esac
 asset="THP-Gateway-linux-$arch.tar.gz"
+if [ "$arch" != x64 ]; then
+  die "ARM Linux is not supported yet: THP Gateway's engine currently needs an Intel or AMD x86-64 CPU with AVX2. Nothing was installed."
+fi
 say "Detected Linux ($arch)."
 
-if [ "$arch" != x64 ] && [ -z "${LMX_TARBALL:-}" ]; then
-  die "ARM Linux is not supported yet: THP Gateway's engine currently needs an Intel or AMD x86-64 CPU with AVX2."
-fi
-
-grep -qw avx2 /proc/cpuinfo || die "Your CPU has no AVX2. THP Gateway needs an Intel Core 4th gen (Haswell) or newer, or any AMD Ryzen."
+grep -qw avx2 /proc/cpuinfo || die "Your CPU has no AVX2. THP Gateway needs an Intel Core 4th gen (Haswell) or newer, or any AMD Ryzen. Nothing was installed."
 glibc="$(ldd --version 2>&1 | head -1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
-[ -n "$glibc" ] || die "THP Gateway needs a glibc-based Linux (Ubuntu, Debian, Fedora, Arch, openSUSE and most others). Alpine is not supported."
+[ -n "$glibc" ] || die "THP Gateway needs a glibc-based Linux (Ubuntu, Debian, Fedora, Arch, openSUSE and most others). Alpine is not supported. Nothing was installed."
 if [ "$(printf '%s\n2.35\n' "$glibc" | sort -V | head -1)" != 2.35 ]; then
-  die "Your Linux is too old (glibc $glibc). THP Gateway needs glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, Fedora 36+."
+  die "Your Linux is too old (glibc $glibc). THP Gateway needs glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, Fedora 36+. Nothing was installed."
 fi
 vk=no
 for d in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu; do
@@ -280,47 +304,35 @@ if [ "$vk" = no ] || [ "$icd" = no ]; then
   if have apt-get; then warn "  sudo apt install libvulkan1 mesa-vulkan-drivers"
   elif have dnf; then warn "  sudo dnf install vulkan-loader mesa-vulkan-drivers"
   elif have pacman; then warn "  sudo pacman -S vulkan-icd-loader vulkan-radeon   (Intel: vulkan-intel)"
-  elif have zypper; then warn "  sudo zypper install libvulkan1 libvulkan_radeon"
+  elif have zypper; then warn "  sudo zypper install libvulkan1 vulkan-radeon"
   fi
   note "NVIDIA cards get Vulkan from NVIDIA's own driver."
 fi
 
-tmp="$(mktemp -d 2>/dev/null || mktemp -d -t lmx)"
+tmp="$(mktemp -d 2>/dev/null || mktemp -d -t thpg)"
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT TERM
 pkg="$tmp/$asset"
-want=""
-built=""
-local_pkg=""
-self_pkg=""
-if [ -n "${LMX_TARBALL:-}" ]; then
-  [ -f "$LMX_TARBALL" ] || die "$LMX_TARBALL does not exist."
-  cp "$LMX_TARBALL" "$pkg"
-  if [ -f "$LMX_TARBALL.sha256" ]; then want="$(cut -d' ' -f1 "$LMX_TARBALL.sha256")"; fi
-  local_pkg=1
-  say "Installing from $LMX_TARBALL"
-elif [ "$PAYLOAD_BYTES" -gt 0 ] && [ -z "${LMX_FROM_SOURCE:-}" ]; then
-  [ -f "$0" ] || die "Run this installer with: sh THP-Gateway-linux-x64.run"
-  [ "$(wc -c <"$0")" -gt "$PAYLOAD_BYTES" ] || die "This installer file is incomplete. Download it again."
-  say "Checking the installer file..."
-  tail -c "$PAYLOAD_BYTES" "$0" >"$pkg"
-  [ "$(sha256_of "$pkg")" = "$PAYLOAD_SHA256" ] || die "This installer file is damaged or incomplete. Download it again."
-  self_pkg=1
-elif [ -z "${LMX_FROM_SOURCE:-}" ] && say "Downloading the latest release..." && fetch "$BASE/$asset" "$pkg" 2>/dev/null; then
-  if fetch "$BASE/$asset.sha256" "$tmp/sum" 2>/dev/null; then want="$(cut -d' ' -f1 "$tmp/sum")"; fi
+
+if [ -n "${THPG_TARBALL:-}" ]; then
+  [ -f "$THPG_TARBALL" ] || die "THPG_TARBALL does not exist."
+  cp "$THPG_TARBALL" "$pkg"
+  say "Installing from $THPG_TARBALL"
+  tb=""
+  if [ -f "$THPG_TARBALL.sigstore.json" ]; then tb="$THPG_TARBALL.sigstore.json"; fi
+  verify_signature "$pkg" "tarball" "$tb"
+elif [ "${PAYLOAD_BYTES:-0}" -gt 0 ] && [ -z "${THPG_FROM_SOURCE:-}" ]; then
+  self="$0"
+  [ -f "$self" ] || die "Run this installer with: sh THP-Gateway-linux-x64.run"
+  self="$(cd "$(dirname "$self")" && pwd)/$(basename "$self")"
+  [ "$(wc -c <"$self")" -gt "$PAYLOAD_BYTES" ] || die "This installer file is incomplete. Download it again."
+  verify_signature "$self" "installer"
+  tail -c "$PAYLOAD_BYTES" "$self" >"$pkg"
+  [ "$(sha256_of "$pkg")" = "$PAYLOAD_SHA256" ] || die "The installer's payload does not match its checksum. Download it again."
+  note "Payload integrity verified (SHA-256)."
 else
-  if [ -z "${LMX_FROM_SOURCE:-}" ]; then say "There is no ready-made build for this computer yet, so it will be built from source."; fi
+  say "There is no ready-made build for this computer yet, so it will be built from source."
   build_from_source
-fi
-if [ -n "$want" ]; then
-  [ "$(sha256_of "$pkg")" = "$want" ] || die "The download does not match its SHA-256 checksum. Nothing was installed."
-  say "Checksum verified."
-elif [ -n "$self_pkg" ]; then
-  say "Installer file verified."
-elif [ -n "$local_pkg" ]; then
-  note "No $asset.sha256 next to it, so it was not checked against a checksum."
-elif [ -z "$built" ]; then
-  note "This release has no published checksum, so it was not verified."
 fi
 
 install_linux

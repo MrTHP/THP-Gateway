@@ -1,4 +1,7 @@
+release/
+engine/target/
+node_modules/
 *.run
 *.tar.gz
-installer_orig.sh
+*.sigstore.json
 *.bin
