@@ -114,7 +114,10 @@ export function runMain(root, ctx, onRescan) {
     let effort = store.load('effort', store.load('thinking', false) ? 'high' : 'off');
     let toolsOn = false;
     const chatTools = () => current?.tools ?? toolsOn;
-    let permMode = store.load('permMode', 'bypass');
+    // Default is 'ask': asking first is the safe default. 'bypass' is only
+    // stored after an explicit opt-in in the permissions menu (new key name so
+    // the old silent bypass default does not carry over).
+    let permMode = store.load('permMode2', 'ask');
     const RESEARCH = { quick: { lookups: 4, secs: 90 }, balanced: { lookups: 8, secs: 240 }, deep: { lookups: 16, secs: 600 } };
     const THINK = { short: 1000, medium: 3000, long: 12000, none: 0 };
     const research = () => { const v = store.load('researchLimit', 'balanced'); return v in RESEARCH ? v : 'balanced'; };
@@ -484,8 +487,8 @@ export function runMain(root, ctx, onRescan) {
                 sections: () => [{
                         title: 'Permissions',
                         items: [
-                            { label: 'Ask first', sub: 'The AI asks before editing files, running commands or typing into web pages.', icon: 'shield', checked: permMode === 'ask', onClick: () => { permMode = 'ask'; store.save('permMode', permMode); renderControls(); } },
-                            { label: 'Bypass permissions', sub: 'The AI acts without asking. File uploads still ask.', icon: 'unlock', checked: permMode === 'bypass', onClick: () => { permMode = 'bypass'; store.save('permMode', permMode); renderControls(); } },
+                            { label: 'Ask first', sub: 'The AI asks before editing files, running commands or typing into web pages.', icon: 'shield', checked: permMode === 'ask', onClick: () => { permMode = 'ask'; store.save('permMode2', permMode); renderControls(); } },
+                            { label: 'Bypass permissions', sub: 'The AI edits and writes files without asking. Shell commands, file uploads and risky PC actions still ask.', icon: 'unlock', checked: permMode === 'bypass', onClick: () => { permMode = 'bypass'; store.save('permMode2', permMode); renderControls(); } },
                         ],
                     }],
             })
@@ -2279,7 +2282,7 @@ export function runMain(root, ctx, onRescan) {
         return {
             type: 'generate', id, chat: chat.id, messages, effort: opts.thinking !== undefined ? (opts.thinking ? 'high' : 'off') : effort, model: m.id, context: roomFor(chat, m), variant: variantOf(m.id) ?? undefined, turbo: turboOf(m.id),
             think_limit: THINK[thinkLimit()], plain: !useTools, ...(opts.wrap ? { summary: true, max_tokens: 500 } : {}),
-            agent: usePc ? { workspace: agentCfg?.workspace, bypass: true, pc: true } : useTools ? { workspace: chat.folder ?? agentCfg?.workspace, allow: chat.allow ?? [], bypass: (opts.perm ?? permMode) === 'bypass', research: RESEARCH[research()], video: !!chat.video, skills: opts.skill?.dirs ?? [], used } : undefined,
+            agent: usePc ? { workspace: agentCfg?.workspace, pc: true } : useTools ? { workspace: chat.folder ?? agentCfg?.workspace, allow: chat.allow ?? [], bypass: (opts.perm ?? permMode) === 'bypass', research: RESEARCH[research()], video: !!chat.video, skills: opts.skill?.dirs ?? [], used } : undefined,
         };
     }
     function crowded(chat, m) {
@@ -2411,6 +2414,7 @@ export function runMain(root, ctx, onRescan) {
             if (s) {
                 s.status = 'ask';
                 s.preview = m.preview;
+                s.sticky = m.sticky !== false;
             }
         }
         else if (m.type === 'tool_start') {
@@ -2904,7 +2908,7 @@ export function runMain(root, ctx, onRescan) {
             chats.unshift(chat);
             persist();
             void window.lmx.keepAwake(true);
-            run(chat, { thinking: j.thinking, perm: kind === 'video' ? 'bypass' : j.perm, tools: true, model: m.id });
+            run(chat, { thinking: j.thinking, perm: j.perm, tools: true, model: m.id });
             renderChatList();
             if (view === 'job')
                 renderJobView();

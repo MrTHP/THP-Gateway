@@ -579,7 +579,7 @@ class PcOverlay {
             context: v.gen.context,
             turbo: v.gen.turbo,
             think_limit: v.gen.think_limit,
-            agent: { pc: true, bypass: true, session: this.session },
+            agent: { pc: true, session: this.session },
         });
         if (ok === false) {
             this.voiceIds.delete(id);

@@ -135,7 +135,7 @@ impl Vk {
         }
         let api = inst_ver.min(vk::API_VERSION_1_3);
         let app = vk::ApplicationInfo::default()
-            .application_name(c"LocalMaxxer")
+            .application_name(c"THP Gateway")
             .application_version(1)
             .engine_name(c"lmx-engine")
             .engine_version(1)

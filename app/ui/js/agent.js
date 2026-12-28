@@ -113,7 +113,12 @@ function finishRow(row, s, on) {
     if (s.status === 'ask') {
         const act = s.args?.action;
         const what = s.kind === 'exec' ? 'run this command' : s.kind === 'edit' ? (s.name === 'write' || s.name === 'write_file' ? 'write this file' : 'make this edit') : s.kind === 'web' ? (act === 'type' ? 'type this into the page' : act === 'click' ? 'click this on the page' : 'press this key on the page') : 'do this';
-        row.append(h('div', { class: 'tool-ask' }, h('span', { class: 'ask-text' }, `Allow the AI to ${what}?`), h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => on.decide(s, false, false) }, 'Deny'), h('button', { class: 'btn btn-sm btn-ghost', type: 'button', title: 'Allow this kind of action for the rest of this chat', onclick: () => on.decide(s, true, true) }, 'Allow for this chat'), h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => on.decide(s, true, false) }, 'Allow')));
+        // Shell commands and browser uploads ask every time: no 'for this chat' shortcut.
+        const buttons = [h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => on.decide(s, false, false) }, 'Deny')];
+        if (s.sticky !== false)
+            buttons.push(h('button', { class: 'btn btn-sm btn-ghost', type: 'button', title: 'Allow this kind of action for the rest of this chat', onclick: () => on.decide(s, true, true) }, 'Allow for this chat'));
+        buttons.push(h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => on.decide(s, true, false) }, 'Allow'));
+        row.append(h('div', { class: 'tool-ask' }, h('span', { class: 'ask-text' }, `Allow the AI to ${what}?`), ...buttons));
     }
     if (s.status === 'question') {
         const input = h('input', { class: 'ask-input', type: 'text', placeholder: 'Type your answer…' });

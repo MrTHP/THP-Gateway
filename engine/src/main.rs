@@ -567,7 +567,9 @@ fn handle(msg: Json, state: &Shared) {
                 cfg.skills = a.get("skills").and_then(|v| v.as_arr()).map(|v| v.iter().filter_map(|x| x.as_str().map(std::path::PathBuf::from)).filter(|p| p.is_dir()).collect()).unwrap_or_default();
                 if cfg.pc {
                     cfg.video = false;
-                    cfg.bypass = true;
+                    // PC mode keeps its own engine-enforced confirmations
+                    // (desktop::act requires confirmed=true for risky actions);
+                    // it no longer forces the bypass permission mode.
                 }
                 if let Some(r) = a.get("research") {
                     cfg.web_max = r.num_of("lookups").map(|v| v.clamp(1.0, 100.0) as usize).unwrap_or(cfg.web_max);
@@ -645,7 +647,7 @@ fn handle(msg: Json, state: &Shared) {
 fn default_workspace() -> std::path::PathBuf {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("."));
     let docs = home.join("Documents");
-    let ws = if docs.is_dir() { docs.join("LocalMaxxer") } else { home.join("LocalMaxxer") };
+    let ws = if docs.is_dir() { docs.join("THP Gateway") } else { home.join("THP Gateway") };
     let _ = std::fs::create_dir_all(&ws);
     ws
 }

@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.6.1
+
+- **Autorisations : demander par défaut.** Le mode de permission par défaut est
+  « Demander d'abord » (nouvelle clé `permMode2`, l'ancien défaut silencieux
+  « passer outre » ne se propage pas aux profils existants) ; « passer outre »
+  reste un choix explicite du menu des autorisations.
+- **Commandes shell et envois de fichiers toujours confirmés** : même en mode
+  passer outre, le moteur (`tools.rs` : `always_sensitive`, `shell_exec`) exige
+  une confirmation pour chaque commande shell et chaque envoi de fichier
+  navigateur, et l'interface masque « Autoriser pour cette conversation » pour
+  ces actions ; le mode contrôle du PC ne force plus `bypass` (`main.rs`,
+  `chat.js`, `pcOverlay.js`) et sa liste d'actions risquées inclut `install`.
+- **Signature réellement obligatoire partout** : suppression du chemin
+  `THPG_FROM_SOURCE=1` (téléchargement + compilation non signés) de
+  l'installeur ; le build développeur non signé vit séparément dans
+  `scripts/dev-install.sh`, jamais appelé par le updater. Le updater construit
+  un environnement en liste blanche (`installerEnv`) au lieu de relayer
+  `process.env`.
+- **SBOM utile** : `scripts/make-sbom.mjs` est généré depuis l'arborescence
+  réellement empaquetée (chaque fichier + SHA-256), `engine/Cargo.lock` (crates),
+  Electron, Chromium (version lue dans le binaire), stable-diffusion.cpp, ggml
+  et les notices ; le packaging copie exactement `scripts/app-files.txt` (le
+  build échoue si `app/` et la liste divergent) et la liste des fichiers du lot
+  sd.cpp est explicite.
+- **Tests réels** : tests unitaires Rust (`cargo test`) sur la politique
+  d'autorisations et les actions risquées ; test fonctionnel Node de
+  l'environnement du updater ; test UI réel (`tests/ui-smoke.mjs`) qui lance
+  l'application sous xvfb et vérifie titre + accueil français via CDP ; CI sur
+  Ubuntu 22.04 et 24.04 (échec fermé sans sudo puis installation avec la règle
+  AppArmor) ; actions épinglées par SHA et `rust-toolchain.toml` (1.100.1).
+  Bazzite 45 (SELinux) est la configuration de développement validée.
+- **Finitions** : `LICENSE` redevient le texte MIT pur (GitHub ne classe plus
+  « Other ») avec les deux copyrights, l'origine et les modifications sont dans
+  `NOTICE.md` ; le prompt système du moteur et les messages visibles disent
+  « THP Gateway » (plus de « LocalMaxxer » ni de « PC Maxxer »), et le dossier
+  de travail par défaut devient `Documents/THP Gateway`.
+
 ## 1.6.0
 
 - **Licence et attribution rétablies** : `LICENSE` porte de nouveau le copyright

@@ -298,7 +298,7 @@ pub const NAME_ASK: &str = "Give this chat a short name of 2 to 5 words that say
 
 pub const PLAIN: &str = "Tools are turned off in this chat, so you cannot create or save files, run commands or browse the web. If the user asks for that, give them the full result here and mention they can turn tools on with the wrench button under the message box so you can do it for them.";
 
-pub const STATIC_PROMPT: &str = "You are LocalMaxxer, a helpful assistant running on the user's PC. Answer directly when no tool is needed. Use tools for files, commands and the web. Read files before editing. Edits, commands and typing into web pages need the user's approval; never repeat a declined action. Use ask for logins or decisions. Keep thinking short and act early. For facts, rules, prices or news that may have changed, search instead of reasoning from memory: search once, open the one to three best results, then answer and name your sources; stop as soon as you can answer. If a cookie or terms pop-up blocks a page, click its accept button. If the user wants a video made, tell them to use the Video tab. Be brief.";
+pub const STATIC_PROMPT: &str = "You are THP Gateway, a helpful assistant running on the user's PC. Answer directly when no tool is needed. Use tools for files, commands and the web. Read files before editing. Edits, commands and typing into web pages need the user's approval; never repeat a declined action. Use ask for logins or decisions. Keep thinking short and act early. For facts, rules, prices or news that may have changed, search instead of reasoning from memory: search once, open the one to three best results, then answer and name your sources; stop as soon as you can answer. If a cookie or terms pop-up blocks a page, click its accept button. If the user wants a video made, tell them to use the Video tab. Be brief.";
 
 pub fn pc_schema() -> String {
     let mut s = String::new();
@@ -312,7 +312,7 @@ pub fn pc_schema() -> String {
     s
 }
 
-pub const PC_PROMPT: &str = r###"You are PC Maxxer: Qwen 4 running locally on this computer and using it for the user with the computer tool, while the user watches. You see the active window as a list of controls, one per line: number, role, name. Big areas also show [left,top to right,bottom]; controls without a name show @x,y. After an action you get what changed: + lines are new controls, gone lists numbers that disappeared, every other control is still there under the same number.
+pub const PC_PROMPT: &str = r###"You are THP Pilot (PC control mode): a local model running on this computer and using it for the user with the computer tool, while the user watches. You see the active window as a list of controls, one per line: number, role, name. Big areas also show [left,top to right,bottom]; controls without a name show @x,y. After an action you get what changed: + lines are new controls, gone lists numbers that disappeared, every other control is still there under the same number.
 
 How to work:
 - Do the task with the computer tool, right away. Never write a plan or explain before acting; saying you did something does nothing.
@@ -667,8 +667,29 @@ pub fn begs(question: &str) -> bool {
     asks && !q.contains(" or ") && ["edit", "write", "change", "create", "save", "update", "overwrite", "replace", "fix", "proceed", "go ahead", "approve", "permission"].iter().any(|w| q.contains(w))
 }
 
+fn is_upload(c: &ToolCall) -> bool {
+    c.name == "browser" && arg(c, "action").map(|a| a.trim().eq_ignore_ascii_case("upload")).unwrap_or(false)
+}
+
+/// True when the call runs a shell command (as opposed to reading back the
+/// output of a background task, which is a read-only check).
+pub fn shell_exec(c: &ToolCall) -> bool {
+    match c.name.as_str() {
+        "run_shell_command" => true,
+        "shell" => !(arg(c, "command").map(|s| s.trim().is_empty()).unwrap_or(true) && arg(c, "task").is_some()),
+        _ => false,
+    }
+}
+
+/// Actions that always need an explicit user confirmation, even when the user
+/// turned on the bypass permission mode: shell commands and browser file
+/// uploads. "Allow for this chat" never applies to them either.
+pub fn always_sensitive(c: &ToolCall) -> bool {
+    shell_exec(c) || is_upload(c)
+}
+
 pub fn needs_approval(c: &ToolCall, cfg: &AgentCfg) -> bool {
-    if c.name == "browser" && arg(c, "action").map(|a| a.trim().eq_ignore_ascii_case("upload")).unwrap_or(false) {
+    if always_sensitive(c) {
         return true;
     }
     if cfg.bypass {
@@ -1399,4 +1420,69 @@ pub fn lookups(ask: &str, most: usize) -> usize {
     }
     let count = low.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.parse::<usize>().ok()).find(|n| (2..=10).contains(n));
     count.map(|n| n + 1).unwrap_or(2).clamp(1, most.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(name: &str, args: &[(&str, &str)]) -> ToolCall {
+        ToolCall { name: name.to_string(), args: args.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+    }
+
+    fn agent(bypass: bool) -> AgentCfg {
+        let mut cfg = AgentCfg::new(std::env::temp_dir());
+        cfg.bypass = bypass;
+        cfg
+    }
+
+    #[test]
+    fn default_agent_does_not_bypass() {
+        assert!(!AgentCfg::new(std::env::temp_dir()).bypass);
+    }
+
+    #[test]
+    fn shell_commands_always_ask_even_in_bypass() {
+        let c = call("run_shell_command", &[("command", "rm -rf ~/Documents")]);
+        assert!(shell_exec(&c));
+        assert!(always_sensitive(&c));
+        assert!(needs_approval(&c, &agent(true)), "shell commands must ask even in bypass mode");
+        let s = call("shell", &[("command", "ls")]);
+        assert!(shell_exec(&s));
+        assert!(needs_approval(&s, &agent(true)));
+    }
+
+    #[test]
+    fn background_task_polling_is_not_shell_exec() {
+        let c = call("shell", &[("task", "task123")]);
+        assert!(!shell_exec(&c));
+        assert!(!needs_approval(&c, &agent(false)));
+    }
+
+    #[test]
+    fn browser_upload_always_asks() {
+        let c = call("browser", &[("action", "upload"), ("path", "/etc/passwd")]);
+        assert!(always_sensitive(&c));
+        assert!(needs_approval(&c, &agent(true)));
+    }
+
+    #[test]
+    fn bypass_skips_edits_but_ask_mode_does_not() {
+        let c = call("write", &[("path", "note.txt"), ("content", "hi")]);
+        assert!(needs_approval(&c, &agent(false)));
+        assert!(!needs_approval(&c, &agent(true)));
+    }
+
+    #[test]
+    fn read_outside_workspace_asks() {
+        let c = call("read", &[("path", "/etc/hostname")]);
+        assert!(needs_approval(&c, &agent(false)));
+    }
+
+    #[test]
+    fn prompts_are_rebranded() {
+        assert!(STATIC_PROMPT.starts_with("You are THP Gateway"));
+        assert!(!STATIC_PROMPT.contains("LocalMaxxer"));
+        assert!(!PC_PROMPT.contains("LocalMaxxer"));
+    }
 }

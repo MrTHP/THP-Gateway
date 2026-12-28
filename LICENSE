@@ -1,10 +1,7 @@
-THP Gateway is a modified redistribution of LocalMaxxer
-(https://github.com/LocalMaxxer/LocalMaxxer).
-
 MIT License
 
 Copyright (c) 2026 LocalMaxxer
-Copyright (c) 2026 MrTHP (THP Gateway modifications)
+Copyright (c) 2026 MrTHP
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -23,22 +20,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-What THP Gateway changes compared with LocalMaxxer (2026):
-
-- Rebranding: name, icon, colours, window title and product copy.
-- French interface (runtime translation layer in `app/ui/locales/fr.json`),
-  EN/FR switch.
-- Uncensored (abliterated) model catalog and RAM tiers.
-- Z-Image-Turbo image model through a bundled stable-diffusion.cpp build
-  (`resources/sd`).
-- Linux-only installer, renamed install paths, binary (`thp-gateway`),
-  launcher, desktop entry and AppArmor profile.
-- Updater pointed at the THP Gateway releases, mandatory Sigstore
-  verification of releases, no sandbox-disabling fallback.
-- The inference engine (`engine/`) is LocalMaxxer's unmodified source; the
-  shipped `lmx-engine` binary is built from it.
-
-Third-party components and model licences: see `NOTICE.md`.

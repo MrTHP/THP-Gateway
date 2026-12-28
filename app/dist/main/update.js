@@ -40,12 +40,29 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.version = void 0;
 exports.checkUpdate = checkUpdate;
 exports.installUpdate = installUpdate;
+exports.installerEnv = installerEnv;
 const electron_1 = require("electron");
 const fs = __importStar(require("node:fs"));
 const os = __importStar(require("node:os"));
 const path = __importStar(require("node:path"));
 const node_child_process_1 = require("node:child_process");
 const ASSET = `THP-Gateway-linux-${process.arch}.run`;
+// Environment handed to the installer: an explicit allowlist, never
+// process.env. THPG_* / LMX_* variables from the parent process (repo URL,
+// release URL, signature bundle path, install dir, from-source switches) are
+// deliberately dropped so the updater always installs the release the app
+// downloaded, verified with the installer's embedded identity.
+function installerEnv(root) {
+    const keep = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR', 'XDG_RUNTIME_DIR', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_SESSION_TYPE'];
+    const env = {};
+    for (const k of keep) {
+        if (typeof process.env[k] === 'string')
+            env[k] = process.env[k];
+    }
+    env.THPG_INSTALL_DIR = root;
+    env.THPG_NO_SUDO = '1';
+    return env;
+}
 function pkg() {
     try {
         return JSON.parse(fs.readFileSync(path.join(electron_1.app.getAppPath(), 'package.json'), 'utf8'));
@@ -139,7 +156,7 @@ async function installUpdate(info, progress) {
     const own = path.join(os.homedir(), '.local', 'bin', 'thp-gateway');
     const start = fs.existsSync(own) ? own : process.execPath;
     // The .run verifies its own Sigstore signature before replacing anything.
-    const up = (0, node_child_process_1.spawn)('sh', ['-c', 'sh "$1" >"$3" 2>&1 || exec "$2"', 'thp-gateway-update', run, start, path.join(dir, 'update.log')], { detached: true, stdio: 'ignore', cwd: os.homedir(), env: { ...process.env, THPG_INSTALL_DIR: root, THPG_NO_SUDO: '1' } });
+    const up = (0, node_child_process_1.spawn)('sh', ['-c', 'sh "$1" >"$3" 2>&1 || exec "$2"', 'thp-gateway-update', run, start, path.join(dir, 'update.log')], { detached: true, stdio: 'ignore', cwd: os.homedir(), env: installerEnv(root) });
     up.unref();
     setTimeout(() => electron_1.app.quit(), 400);
     return null;

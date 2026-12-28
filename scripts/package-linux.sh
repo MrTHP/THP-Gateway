@@ -59,12 +59,22 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/THP Gateway"
 mkdir -p "$stage/resources/app" "$stage/resources/engine" "$stage/resources/sd"
 
-# Explicit allowlist of what ships. Never copy user data, caches, logs, models
-# or dotfiles; anything not listed here is simply not packaged.
-cp "$ROOT/app/package.json" "$stage/resources/app/package.json"
-cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$stage/resources/app/"
-cp -R "$ROOT/app/dist" "$ROOT/app/ui" "$ROOT/app/assets" "$stage/resources/app/"
-find "$stage/resources/app" -type f \( -name '*.log' -o -name '*.map' -o -name '.env*' -o -name '*.pem' -o -name '*.key' \) -print -delete | sed 's/^/refused: /'
+# Explicit allowlist: scripts/app-files.txt lists every file that ships from
+# app/. The build fails when app/ and the list disagree, so nothing is ever
+# packaged by copying a directory, and a new file cannot slip in unnoticed.
+manifest="$ROOT/scripts/app-files.txt"
+(cd "$ROOT/app" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) >"$work/app-tree.txt"
+LC_ALL=C sort "$manifest" >"$work/app-list.txt"
+if ! diff -u "$work/app-list.txt" "$work/app-tree.txt"; then
+  die "app/ and scripts/app-files.txt disagree (diff above). Update the explicit file list."
+fi
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  case "$rel" in /*|../*|*/../*|*/..) die "Refusing unsafe path in scripts/app-files.txt: $rel" ;; esac
+  install -D -m 644 "$ROOT/app/$rel" "$stage/resources/app/$rel"
+done <"$manifest"
+install -m 644 "$ROOT/LICENSE" "$stage/resources/app/LICENSE"
+install -m 644 "$ROOT/NOTICE.md" "$stage/resources/app/NOTICE.md"
 cp "$engine" "$stage/resources/engine/lmx-engine"
 chmod 755 "$stage/resources/engine/lmx-engine"
 strip "$stage/resources/engine/lmx-engine" 2>/dev/null || true
@@ -78,13 +88,11 @@ fi
 [ "$(sha_of "$sd_zip")" = "$SD_SHA256" ] || die "stable-diffusion.cpp bundle failed its checksum"
 mkdir -p "$work/sd"
 unzip -q "$sd_zip" -d "$work/sd"
-for f in sd-cli libstable-diffusion.so libggml.so libggml.so.1 libggml.so.1.3.0 libggml-base.so libggml-base.so.1 libggml-base.so.1.3.0 libggml-vulkan.so; do
+# Explicit list of the files taken from the pinned sd.cpp bundle.
+SD_FILES="sd-cli libstable-diffusion.so libggml.so libggml.so.1 libggml.so.1.3.0 libggml-base.so libggml-base.so.1 libggml-base.so.1.3.0 libggml-vulkan.so libggml-cpu-alderlake.so libggml-cpu-cannonlake.so libggml-cpu-cascadelake.so libggml-cpu-cooperlake.so libggml-cpu-haswell.so libggml-cpu-icelake.so libggml-cpu-ivybridge.so libggml-cpu-piledriver.so libggml-cpu-sandybridge.so libggml-cpu-sapphirerapids.so libggml-cpu-skylakex.so libggml-cpu-sse42.so libggml-cpu-x64.so libggml-cpu-zen4.so"
+for f in $SD_FILES; do
   [ -e "$work/sd/$f" ] || die "Missing $f in the stable-diffusion.cpp bundle"
   cp "$work/sd/$f" "$stage/resources/sd/"
-done
-for f in "$work/sd"/libggml-cpu-*.so; do
-  [ -e "$f" ] || die "Missing libggml-cpu-*.so backends in the stable-diffusion.cpp bundle"
-  cp "$f" "$stage/resources/sd/"
 done
 # Licence notices that belong with those binaries.
 for f in ggml.txt stable-diffusion.cpp.txt libwebm.txt libwebp.txt openssl.txt opus.txt; do
@@ -114,9 +122,11 @@ rm -f "$work/elec/resources/default_app.asar"
 cp -a "$work/elec/." "$stage/"
 chmod 755 "$stage/thp-gateway"
 
-# --- 7. SBOM ----------------------------------------------------------------
+# --- 7. SBOM (generated from the staged files and the Cargo lockfile) --------
 mkdir -p "$OUT"
-node "$ROOT/scripts/make-sbom.mjs" "$version" "$OUT/SBOM.cdx.json"
+chromium="$(strings "$stage/thp-gateway" 2>/dev/null | grep -m1 -oE 'Chrome/[0-9.]+' | cut -d/ -f2 || true)"
+[ -n "$chromium" ] || chromium=unknown
+node "$ROOT/scripts/make-sbom.mjs" "$version" "$OUT/SBOM.cdx.json" "$stage" "$ROOT/engine/Cargo.lock" "$ELECTRON_VERSION" "$chromium"
 
 # --- 8. Tarball + checksum --------------------------------------------------
 tar -C "$work" -czf "$OUT/$NAME" "THP Gateway"

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to attach the build to, for example v1.6.0
+        description: Release tag to attach the build to, for example v1.6.1
         required: true
 
 permissions:
@@ -18,20 +18,20 @@ env:
   GLSLANG: '16.6.0'
 
 jobs:
-  linux-x64:
+  build:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
-      - name: Rust toolchain
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustc --version
+          rustup toolchain install
+          rustup show active-toolchain || rustup show
+          cargo --version
+          grep -q 'channel = "1.100.1"' rust-toolchain.toml
 
       - name: glslang (pinned release, checksum verified)
         run: |
@@ -39,15 +39,32 @@ jobs:
           echo "2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce  /tmp/glslang.tgz" | sha256sum -c -
           mkdir -p /tmp/glslang && tar -xzf /tmp/glslang.tgz -C /tmp/glslang
           echo "THPG_GLSLANG=/tmp/glslang/bin/glslang" >> "$GITHUB_ENV"
+          echo "LMX_GLSLANG=/tmp/glslang/bin/glslang" >> "$GITHUB_ENV"
 
-      - name: Tests
+      - name: Engine unit tests (approval policy, risky action list)
+        run: cargo test --locked --manifest-path engine/Cargo.toml
+
+      - name: Repository checks and updater functional test
         run: node tests/run.mjs
 
       - name: Build from a clean checkout
         run: bash scripts/package-linux.sh
 
+      - name: Check the generated SBOM
+        run: |
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync("release/SBOM.cdx.json", "utf8"));
+            const files = s.components.filter((c) => c.type === "file");
+            const crates = s.components.filter((c) => c.properties?.some((p) => p.value === "engine/Cargo.lock"));
+            const chromium = s.components.find((c) => c.name === "Chromium");
+            console.log(`SBOM: ${s.components.length} components, ${files.length} packaged files, ${crates.length} crates, Chromium ${chromium?.version}`);
+            if (files.length < 150) throw new Error("SBOM is missing packaged files");
+            if (crates.length < 2) throw new Error("SBOM is missing Cargo.lock crates");
+            if (!chromium || chromium.version === "unknown") throw new Error("Chromium version not detected");
+          '
+
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           cosign-release: 'v2.4.3'
 
@@ -60,6 +77,12 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             release/THP-Gateway-linux-x64.run
 
+      - name: Electron runtime libraries (for the UI smoke test)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libnss3 libgtk-3-0 libgbm1 libasound2 libxss1 libxtst6 libxdamage1 libxrandr2 libxcomposite1 libxfixes3 libxkbcommon0 libpango-1.0-0 libcairo2
+          sudo mount -o remount,size=1024M /dev/shm || true
+
       - name: Test the signed installer end to end
         run: |
           cd "$HOME"
@@ -69,15 +92,19 @@ jobs:
           app="$HOME/.local/share/THP Gateway/app"
           test -x "$app/thp-gateway"
           test -f "$app/resources/app/LICENSE"
+          head -1 "$app/resources/app/LICENSE" | grep -qx "MIT License"
           grep -q "LocalMaxxer" "$app/resources/app/LICENSE"
           grep -q "LocalMaxxer" "$app/resources/app/NOTICE.md"
           node -e 'const v=require(process.argv[1]).version; if (v !== process.argv[2].replace(/^v/,"")) { console.error("installed version", v); process.exit(1) }' "$app/resources/app/package.json" "$TAG"
           "$app/resources/engine/lmx-engine" simulate 6.8 16 272 45 13 >/dev/null
-          grep -q -- "--no-sandbox" "$HOME/.local/bin/thp-gateway" && { echo "launcher uses --no-sandbox"; exit 1; } || true
           test -x "$HOME/.local/bin/thp-gateway"
           grep -q 'exec "' "$HOME/.local/bin/thp-gateway"
+          if grep -q -- "--no-sandbox\|--ozone-platform" "$HOME/.local/bin/thp-gateway"; then echo "launcher flags are wrong"; exit 1; fi
 
-      - name: Refuse unsigned or tampered installers (negative tests)
+      - name: Launch the real UI on a virtual display (French onboarding, CDP)
+        run: xvfb-run -a node tests/ui-smoke.mjs "$HOME/.local/bin/thp-gateway"
+
+      - name: Refuse unsigned, tampered and source-build installers (negative tests)
         run: |
           tmp=$(mktemp -d)
           cp release/THP-Gateway-linux-x64.run "$tmp/copy.run"
@@ -90,13 +117,19 @@ jobs:
             THPG_SIGSTORE_BUNDLE="$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run.sigstore.json" \
             sh "$tmp/copy.run" >"$tmp/2.log" 2>&1
           rc2=$?
+          # The installer has no from-source path: THPG_FROM_SOURCE / THPG_SRC are ignored.
+          THPG_FROM_SOURCE=1 THPG_SRC="$GITHUB_WORKSPACE" THPG_NO_LAUNCH=1 THPG_NO_SUDO=1 THPG_INSTALL_DIR="$tmp/c" \
+            sh "$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run" >"$tmp/3.log" 2>&1
+          rc3=$?
           set -e
           [ "$rc1" -ne 0 ] || { echo "installer accepted a missing signature"; exit 1; }
           [ "$rc2" -ne 0 ] || { echo "installer accepted a tampered file"; exit 1; }
-          [ ! -e "$tmp/a" ] && [ ! -e "$tmp/b" ]
-          echo "unsigned and tampered installers were refused"
+          [ "$rc3" -ne 0 ] || { echo "installer accepted an unsigned source-build switch"; exit 1; }
+          [ ! -e "$tmp/a" ] && [ ! -e "$tmp/b" ] && [ ! -e "$tmp/c" ]
+          grep -q "No Sigstore signature" "$tmp/3.log" || { echo "unexpected failure reason for from-source switch"; cat "$tmp/3.log"; exit 1; }
+          echo "unsigned, tampered and source-build installs were refused"
 
-      - name: Checksums and publish
+      - name: Publish assets to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -111,3 +144,65 @@ jobs:
             SBOM.cdx.json \
             --clobber
           gh release view "$TAG" --json assets --jq '.assets[].name'
+
+      - name: Hand the signed installer to the AppArmor job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-installer
+          path: |
+            release/THP-Gateway-linux-x64.run
+            release/THP-Gateway-linux-x64.run.sigstore.json
+          retention-days: 1
+
+  apparmor-userns:
+    # Ubuntu 24.04 restricts unprivileged user namespaces: the installer must
+    # refuse to install without sudo, and must install and run under the
+    # AppArmor userns rule with sudo (never --no-sandbox).
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-installer
+          path: release
+
+      - name: Electron runtime libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libnss3 libgtk-3-0t64 libgbm1 libasound2t64 libxss1 libxtst6 libxdamage1 libxrandr2 libxcomposite1 libxfixes3 libxkbcommon0 libpango-1.0-0 libcairo2
+          sudo mount -o remount,size=1024M /dev/shm || true
+
+      - name: Fail closed without sudo, then install with the AppArmor rule
+        run: |
+          rule=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          echo "apparmor_restrict_unprivileged_userns=$(cat $rule 2>/dev/null || echo missing)"
+          tmp=$(mktemp -d)
+          if [ "$(cat $rule 2>/dev/null || echo 0)" = 1 ]; then
+            set +e
+            THPG_NO_SUDO=1 THPG_NO_LAUNCH=1 THPG_INSTALL_DIR="$tmp/nope" \
+              THPG_SIGSTORE_BUNDLE="$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run.sigstore.json" \
+              sh release/THP-Gateway-linux-x64.run >"$tmp/nosudo.log" 2>&1
+            rc=$?
+            set -e
+            [ "$rc" -ne 0 ] || { echo "installer proceeded without a sandbox"; exit 1; }
+            [ ! -e "$tmp/nope" ] || { echo "files were installed before the sandbox check"; exit 1; }
+            echo "refused without the AppArmor rule as expected"
+            THPG_YES=1 THPG_NO_LAUNCH=1 \
+              THPG_SIGSTORE_BUNDLE="$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run.sigstore.json" \
+              sh release/THP-Gateway-linux-x64.run
+            grep -q 'userns,' /etc/apparmor.d/thp-gateway
+            echo "AppArmor rule installed: $(tr '\n' ' ' < /etc/apparmor.d/thp-gateway)"
+          else
+            echo "runner does not restrict unprivileged userns; installing directly"
+            THPG_YES=1 THPG_NO_LAUNCH=1 \
+              THPG_SIGSTORE_BUNDLE="$GITHUB_WORKSPACE/release/THP-Gateway-linux-x64.run.sigstore.json" \
+              sh release/THP-Gateway-linux-x64.run
+          fi
+          if grep -q -- "--no-sandbox" "$HOME/.local/bin/thp-gateway"; then echo "launcher uses --no-sandbox"; exit 1; fi
+
+      - name: Launch the sandboxed UI on a virtual display
+        run: xvfb-run -a node tests/ui-smoke.mjs "$HOME/.local/bin/thp-gateway"

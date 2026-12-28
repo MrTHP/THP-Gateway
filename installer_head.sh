@@ -3,14 +3,16 @@
 #
 # The payload is embedded at the end of this file and is verified with
 # Sigstore (Cosign, keyless GitHub Actions OIDC) before anything is unpacked.
-# There is no way to skip signature verification and no --no-sandbox fallback.
+# There is NO unsigned/source-build path in this installer: every install and
+# every update goes through verify_signature and stops if the signature is
+# missing or invalid. Developers build and install from a checkout with
+# scripts/dev-install.sh (explicitly unsigned, never used by the updater).
+# There is no --no-sandbox fallback either.
 set -eu
 
 VERSION=__VERSION__
 REPO="${THPG_REPO:-MrTHP/THP-Gateway}"
 VERSION_BASE="${THPG_RELEASES_URL:-https://github.com/$REPO/releases/download/v$VERSION}"
-GLSLANG_VERSION=16.6.0
-NODE_VERSION=26.15.0
 COSIGN_VERSION=2.4.3
 COSIGN_SHA256=caaad125acef1cb81d58dcdc454a1e429d09a750d1e9e2b3ed1aed8964454708
 SIG_BUNDLE=THP-Gateway-linux-x64.run.sigstore.json
@@ -31,6 +33,7 @@ sha256_of() {
   if have sha256sum; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 ask() {
+  if [ -n "${THPG_YES:-}" ]; then return 0; fi
   ( exec </dev/tty ) 2>/dev/null || return 1
   printf '  %s [Y/n] ' "$1" >/dev/tty
   read -r a </dev/tty || return 1
@@ -90,69 +93,6 @@ verify_signature() {
   say "Signature verified ($label, built by GitHub Actions for $REPO)."
 }
 
-build_from_source() {
-  have unzip || die "Building from source needs unzip. Install it (for example: sudo apt install unzip) and run this again."
-  if ! have cc && ! have gcc; then
-    die "Building from source needs a C toolchain. Install it and run this again:
-    Ubuntu/Debian: sudo apt install build-essential
-    Fedora:        sudo dnf install gcc
-    Arch:          sudo pacman -S base-devel"
-  fi
-  tools="$tmp/tools"
-  mkdir -p "$tools"
-
-  if ! have cargo; then
-    if [ -x "$HOME/.cargo/bin/cargo" ]; then
-      PATH="$HOME/.cargo/bin:$PATH"
-    else
-      say "Installing Rust (rustup)..."
-      fetch https://sh.rustup.rs "$tmp/rustup.sh"
-      sh "$tmp/rustup.sh" -y --profile minimal --no-modify-path >/dev/null 2>&1
-      PATH="$HOME/.cargo/bin:$PATH"
-    fi
-  fi
-
-  if ! have node || [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 18 ]; then
-    say "Downloading Node.js $NODE_VERSION for the build..."
-    n="node-v$NODE_VERSION-linux-x64"
-    fetch "https://nodejs.org/dist/v$NODE_VERSION/$n.tar.gz" "$tmp/node.tgz"
-    fetch "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" "$tmp/node.sums"
-    [ "$(sha256_of "$tmp/node.tgz")" = "$(grep " $n.tar.gz\$" "$tmp/node.sums" | cut -d' ' -f1)" ] || die "The Node.js download failed its checksum."
-    mkdir -p "$tools/node"
-    tar -xzf "$tmp/node.tgz" -C "$tools/node" --strip-components=1
-    PATH="$tools/node/bin:$PATH"
-  fi
-
-  g="${THPG_GLSLANG:-}"
-  if [ -z "$g" ]; then
-    say "Downloading glslang $GLSLANG_VERSION for the build..."
-    gf="glslang-$GLSLANG_VERSION-linux-x86_64-release.tar.gz"; gs=2c34071f56ecf39d16233294d3739cf43f981fd39080f2fd9dccb782101191ce
-    fetch "https://github.com/KhronosGroup/glslang/releases/download/$GLSLANG_VERSION/$gf" "$tmp/glslang.tgz"
-    [ "$(sha256_of "$tmp/glslang.tgz")" = "$gs" ] || die "The glslang download failed its checksum."
-    mkdir -p "$tools/glslang"
-    tar -xzf "$tmp/glslang.tgz" -C "$tools/glslang"
-    g="$tools/glslang/bin/glslang"
-  fi
-  THPG_GLSLANG="$g"
-  export PATH THPG_GLSLANG
-
-  if [ -n "${THPG_SRC:-}" ]; then
-    src="$THPG_SRC"
-  else
-    say "Downloading the source..."
-    fetch "https://github.com/$REPO/archive/refs/heads/${THPG_BRANCH:-main}.tar.gz" "$tmp/src.tgz" || die "Could not download the source from https://github.com/$REPO"
-    mkdir -p "$tmp/src"
-    tar -xzf "$tmp/src.tgz" -C "$tmp/src" --strip-components=1
-    src="$tmp/src"
-  fi
-  say "Building THP Gateway from source. This takes a few minutes..."
-  if ! THPG_ROOT="$src" THPG_OUT="$tmp/out" THPG_SKIP_TESTS=1 bash "$src/scripts/package-linux.sh" >"$tmp/build.log" 2>&1; then
-    tail -40 "$tmp/build.log" >&2
-    die "The build failed (the end of its log is above)."
-  fi
-  cp "$tmp/out/$asset" "$pkg"
-}
-
 apparmor_profile() {
   printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\n# Lets THP Gateway (Electron/Chromium) create the user namespaces its\n# sandbox needs. It does not disable the sandbox: Chromium still confines\n# its renderer and utility processes.\nprofile thp-gateway "%s/thp-gateway" flags=(unconfined) {\n  userns,\n\n  include if exists <local/thp-gateway>\n}\n' "$1"
 }
@@ -162,7 +102,12 @@ apparmor_profile() {
 # The installer refuses to continue without it: running with --no-sandbox would
 # disable the sandbox for every Electron process and is never an acceptable
 # production fallback.
+# Systems using SELinux (Fedora, Bazzite, RHEL) do not set
+# apparmor_restrict_unprivileged_userns, so they need no AppArmor rule.
 ensure_sandbox() {
+  if have getenforce && [ "$(getenforce 2>/dev/null || true)" = Enforcing ]; then
+    note "SELinux is enforcing on this system: Chromium's sandbox needs no AppArmor rule here."
+  fi
   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] || return 0
   prof=/etc/apparmor.d/thp-gateway
   if [ -f "$prof" ] && grep -qF "\"$dir/thp-gateway\"" "$prof"; then return 0; fi
@@ -202,7 +147,7 @@ install_linux() {
   [ -x "$tmp/x/THP Gateway/thp-gateway" ] || die "The download does not look like a THP Gateway build."
   if ! "$tmp/x/THP Gateway/resources/engine/lmx-engine" simulate 6.8 16 272 45 13 >/dev/null 2>"$tmp/eng.err"; then
     die "The THP Gateway engine cannot run on this Linux: $(head -1 "$tmp/eng.err")
-  Update your distribution, or build from source with: curl -fsSL https://raw.githubusercontent.com/$REPO/main/installer_head.sh | THPG_FROM_SOURCE=1 sh"
+  Update your distribution. To build an unsigned development install from source, see scripts/dev-install.sh in the repository."
   fi
   if [ -e "$dir" ] && [ ! -x "$dir/thp-gateway" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
     die "$dir already exists and is not a THP Gateway install. Pick another folder with THPG_INSTALL_DIR."
@@ -320,8 +265,11 @@ if [ -n "${THPG_TARBALL:-}" ]; then
   say "Installing from $THPG_TARBALL"
   tb=""
   if [ -f "$THPG_TARBALL.sigstore.json" ]; then tb="$THPG_TARBALL.sigstore.json"; fi
+  if [ -z "$tb" ] && [ -z "${THPG_SIGSTORE_BUNDLE:-}" ]; then
+    die "Installing a local tarball needs its Sigstore bundle: put THP-Gateway-linux-x64.tar.gz.sigstore.json next to it or set THPG_SIGSTORE_BUNDLE. Nothing was installed."
+  fi
   verify_signature "$pkg" "tarball" "$tb"
-elif [ "${PAYLOAD_BYTES:-0}" -gt 0 ] && [ -z "${THPG_FROM_SOURCE:-}" ]; then
+elif [ "${PAYLOAD_BYTES:-0}" -gt 0 ]; then
   self="$0"
   [ -f "$self" ] || die "Run this installer with: sh THP-Gateway-linux-x64.run"
   self="$(cd "$(dirname "$self")" && pwd)/$(basename "$self")"
@@ -331,8 +279,9 @@ elif [ "${PAYLOAD_BYTES:-0}" -gt 0 ] && [ -z "${THPG_FROM_SOURCE:-}" ]; then
   [ "$(sha256_of "$pkg")" = "$PAYLOAD_SHA256" ] || die "The installer's payload does not match its checksum. Download it again."
   note "Payload integrity verified (SHA-256)."
 else
-  say "There is no ready-made build for this computer yet, so it will be built from source."
-  build_from_source
+  die "This installer has no embedded payload and no signed tarball was given, so there is nothing signed to install.
+  Use the release installer (THP-Gateway-linux-x64.run) from https://github.com/$REPO/releases or, for an unsigned
+  development build from a checkout, run scripts/dev-install.sh instead."
 fi
 
 install_linux

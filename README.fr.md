@@ -9,8 +9,8 @@ Flash et LFM2.5 8B — sans filtres, sans comptes, sans nuage. Installeur
 autonome, interface en anglais et en français.
 
 > **Linux uniquement pour le moment.** Cette version fournit un installeur, un
-> lanceur, une règle AppArmor et un système de mise à jour pour Linux x86_64 (glibc
-> 2.35+, AVX2, Vulkan). L'installeur refuse de s'exécuter sur macOS et
+> lanceur, une règle AppArmor et un système de mise à jour pour Linux x86_64
+> (glibc 2.35+, AVX2, Vulkan). L'installeur refuse de s'exécuter sur macOS et
 > Windows : il n'existe ni build, ni installeur, ni prise en charge pour ces
 > systèmes dans ce projet à ce jour.
 
@@ -18,12 +18,13 @@ autonome, interface en anglais et en français.
 
 THP Gateway est une **redistribution modifiée de
 [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer)** (licence MIT,
-Copyright (c) 2026 LocalMaxxer). Le copyright d'origine, la notice de
-permission MIT et la liste des modifications de THP Gateway figurent dans
-[`LICENSE`](LICENSE) ; les composants tiers et les licences des modèles sont
-listés dans [`NOTICE.md`](NOTICE.md), et les textes de licence sont embarqués
-dans chaque installation (`resources/app/LICENSE`, `resources/app/NOTICE.md`,
-`resources/sd/*.txt`, `LICENSES.chromium.html`).
+Copyright (c) 2026 LocalMaxxer). [`LICENSE`](LICENSE) est le texte MIT pur
+(pour que GitHub détecte bien MIT) portant les deux copyrights LocalMaxxer et
+MrTHP ; l'origine, la liste des modifications de THP Gateway et chaque
+composant tiers / licence de modèle figurent dans [`NOTICE.md`](NOTICE.md). Les
+textes de licence sont embarqués dans chaque installation
+(`resources/app/LICENSE`, `resources/app/NOTICE.md`, `resources/sd/*.txt`,
+`LICENSES.chromium.html`).
 
 ## Matériel requis
 
@@ -34,6 +35,10 @@ dans chaque installation (`resources/app/LICENSE`, `resources/app/NOTICE.md`,
 | Carte graphique | Pilote Vulkan, 8 Go de VRAM | Testé sur une RTX 4060 8 Go. Vulkan NVIDIA vient du pilote ; AMD/Intel nécessitent `mesa-vulkan-drivers` / `vulkan-intel`. |
 | Mémoire RAM | 8 Go (selon le modèle) | Voir le tableau ci-dessous. |
 | Disque | 5 Go à **235 Go** | Selon les modèles téléchargés. |
+
+**Configuration validée :** Bazzite 45 (Fedora 45, SELinux en mode enforcing,
+RTX 4060 8 Go) en développement local, plus Ubuntu 22.04 et Ubuntu 24.04
+(restriction AppArmor des espaces de noms utilisateur) en CI.
 
 ### Modèles de discussion : disque, RAM et vitesse
 
@@ -59,6 +64,24 @@ disque : un SSD est fortement recommandé.
 > listé parce qu'il existe, pas parce qu'il est le choix recommandé sur une
 > machine de 8 Go.
 
+## Autorisations (outils de l'agent)
+
+- **Demander d'abord est le défaut.** Sur une installation neuve (et pour les
+  profils existants après mise à jour, la clé de préférence ayant changé),
+  l'agent demande avant de modifier des fichiers, d'exécuter des commandes ou
+  de saisir/cliquer dans les pages web.
+- **Passer outre est un choix explicite** dans le menu des autorisations.
+  Même alors, **les commandes shell et les envois de fichiers depuis le
+  navigateur demandent toujours** et ne peuvent pas être « autorisés pour
+  cette conversation ».
+- **Le mode contrôle du PC** conserve ses confirmations imposées par le moteur
+  pour les actions risquées (supprimer, installer, envoyer, soumettre,
+  acheter/payer, changer les réglages, ouvrir un installeur/un script, taper
+  dans un terminal) et ne force plus le mode passer outre.
+- La liste des actions toujours sensibles vit dans `engine/src/tools.rs`
+  (`always_sensitive`) et `engine/src/desktop.rs` (`RISKY`) ; des tests
+  unitaires Rust la couvrent (`cargo test`).
+
 ## Installation
 
 ```sh
@@ -69,9 +92,12 @@ Avant de décompresser quoi que ce soit, l'installeur vérifie la **signature
 Sigstore du fichier `.run` lui-même** (sans clé, OIDC GitHub Actions, identité
 `https://github.com/MrTHP/THP-Gateway/.github/workflows/release.yml@refs/…`,
 émetteur `https://token.actions.githubusercontent.com`). Si la signature est
-absente ou invalide, l'installation s'arrête et rien n'est installé. Le SHA-256
-de la charge utile intégrée est une vérification d'intégrité supplémentaire,
-pas l'ancre de confiance.
+absente ou invalide, l'installation s'arrête et rien n'est installé.
+L'installeur n'a **aucun chemin non signé ni depuis les sources** :
+`THPG_FROM_SOURCE` / `THPG_SRC` n'existent pas, et une archive locale
+(`THPG_TARBALL`) n'est acceptée qu'avec son bundle Sigstore. Le SHA-256 de la
+charge utile intégrée est une vérification d'intégrité supplémentaire, pas
+l'ancre de confiance.
 
 Sur les systèmes qui restreignent les espaces de noms utilisateur non
 privilégiés (Ubuntu 24.04+, Debian 13+, Fedora), le bac à sable Chromium
@@ -80,7 +106,8 @@ d'Electron a besoin d'une règle AppArmor. L'installeur propose de l'ajouter
 **Si la règle ne peut pas être installée, l'installation s'arrête** — THP
 Gateway ne se rabat jamais sur `--no-sandbox`. La règle autorise uniquement
 les espaces de noms utilisateur (`userns,`) ; elle ne désactive pas le bac à
-sable.
+sable. Les systèmes SELinux (Fedora, Bazzite) n'activent pas cette restriction
+et n'ont besoin d'aucune règle.
 
 L'installeur décompresse dans `~/.local/share/THP Gateway/app`, crée le
 lanceur `thp-gateway` et l'entrée de bureau / l'icône. Désinstallation :
@@ -97,7 +124,9 @@ cosign verify-blob \
 ```
 
 Chaque release fournit aussi `THP-Gateway-linux-x64.run.sha256`,
-`THP-Gateway-linux-x64.tar.gz` (+ `.sha256`) et `SBOM.cdx.json`.
+`THP-Gateway-linux-x64.tar.gz` (+ `.sha256`) et `SBOM.cdx.json` (CycloneDX :
+chaque fichier livré avec son SHA-256, chaque crate de `engine/Cargo.lock`,
+Electron, Chromium, stable-diffusion.cpp, ggml et les notices embarquées).
 
 ## Mises à jour
 
@@ -105,6 +134,11 @@ L'application vérifie la dernière release GitHub de ce dépôt pour
 `THP-Gateway-linux-x64.run` (`updateRepo` dans `app/package.json`). Les mises
 à jour exécutent le même installeur : elles sont donc soumises à la même
 vérification obligatoire de signature et à la même exigence de bac à sable.
+Le updater transmet à l'installeur un **environnement en liste blanche**
+(PATH, HOME, affichage, XDG… plus `THPG_INSTALL_DIR` et `THPG_NO_SUDO=1`) ; il
+ne relaie jamais les variables `THPG_*` / `LMX_*` héritées, donc un
+environnement parent altéré ne peut ni rediriger l'installation ni injecter un
+bundle de signature.
 
 ## Source, tests et construction depuis un clone propre
 
@@ -115,26 +149,45 @@ Tout ce qu'il faut pour auditer et reconstruire la release est dans ce dépôt :
   minifié), `ui/**` (modules ES du rendu, HTML, CSS, traductions EN/FR),
   `assets/`, `package.json`. En amont, LocalMaxxer conserve les mêmes fichiers
   en TypeScript sous `LocalMaxxer/LocalMaxxer/app/src` ; THP Gateway maintient
-  ses modifications directement dans le JavaScript livré.
-- `engine/` — le moteur d'inférence Rust + Vulkan de LocalMaxxer v0.3.0, non
-  modifié (source du binaire `lmx-engine` livré).
+  ses modifications directement dans le JavaScript livré (divergence connue :
+  pour un fork public durable, le portage vers TypeScript et la fusion amont
+  sont la prochaine étape de maintenabilité).
+- `engine/` — le moteur d'inférence Rust + Vulkan de LocalMaxxer v0.3.0 avec
+  les modifications THP Gateway (invites/messages rembrandés, confirmation
+  obligatoire pour les commandes shell et les envois, mode passer outre retiré
+  en contrôle PC et `install` ajouté aux actions risquées).
+  `rust-toolchain.toml` épingle Rust 1.100.1.
 - `installer_head.sh`, `uninstall.sh` — modèle d'installeur et désinstalleur.
 - `scripts/package-linux.sh` — construit la release depuis un clone propre :
   compile `engine/` avec Cargo, télécharge Electron 45.4.1 et le lot
   stable-diffusion.cpp Vulkan depuis leurs releases amont **avec SHA-256
-  épinglés**, copie une liste explicite de fichiers, scanne les secrets et
-  données utilisateur, puis écrit l'archive, l'installeur `.run` et le SBOM.
-- `tests/run.mjs` — vérifications sans dépendance (syntaxe de chaque fichier
-  livré, intégrité du catalogue, notices de licence, garde-fous de
-  l'installeur et du système de mise à jour).
-- `.github/workflows/release.yml` — CI : tests, build depuis un checkout
-  propre, signature Cosign (sans clé), test de bout en bout de l'installeur
-  signé, vérification qu'un installeur non signé est refusé, puis dépôt des
-  fichiers sur la release.
+  épinglés**, copie exactement les fichiers listés dans
+  `scripts/app-files.txt` (le build échoue si `app/` et la liste divergent),
+  scanne les secrets et données utilisateur, puis écrit l'archive,
+  l'installeur `.run` et le SBOM depuis l'arborescence préparée et
+  `engine/Cargo.lock`.
+- `scripts/dev-install.sh` — build et installation **développeur uniquement,
+  non signés**, depuis un checkout. Séparé de l'installeur, jamais appelé par
+  le updater.
+- `tests/run.mjs` — vérifications sans dépendance (syntaxe, intégrité du
+  catalogue, attribution de licence, garde-fous installeur/updater/packaging,
+  et test fonctionnel de la liste blanche d'environnement du updater).
+- `tests/ui-smoke.mjs` — lance la vraie application sur un affichage virtuel
+  (xvfb) et vérifie via CDP que le titre de fenêtre et l'accueil français
+  s'affichent sans erreur JS.
+- `.github/workflows/release.yml` — CI sur Ubuntu 22.04 et 24.04 : `cargo test`,
+  `tests/run.mjs`, build depuis un checkout propre, contrôle du SBOM, signature
+  Cosign (sans clé), installation signée + test UI, tests négatifs (non signé,
+  altéré et bascules « depuis les sources » refusés), échec fermé AppArmor puis
+  installation avec `sudo` sur 24.04, dépôt des fichiers sur la release. Les
+  actions sont épinglées par SHA de commit.
 
 ```sh
-node tests/run.mjs            # tests
-bash scripts/package-linux.sh # construction (Rust, Cargo, Node 18+, unzip ; glslang 16.6.0 via THPG_GLSLANG)
+node tests/run.mjs                        # vérifications du dépôt
+cargo test --locked --manifest-path engine/Cargo.toml
+bash scripts/package-linux.sh             # construction (Rust, Cargo, Node 18+, unzip ; glslang 16.6.0 via THPG_GLSLANG)
+bash scripts/dev-install.sh               # installation développeur non signée dans ~/.local/share/THP Gateway/app
+xvfb-run -a node tests/ui-smoke.mjs       # test UI réel d'une installation
 ```
 
 ## Modèles
@@ -176,12 +229,17 @@ du système.
 
 ## Contenu de cette version
 
-- Identité visuelle (nom, icône, thème bleu, assistant « THP Pilot »),
-  interface française avec bascule EN/FR.
+- Identité visuelle (nom, icône, thème bleu, assistant « THP Pilot », invites
+  et messages du moteur), interface française avec bascule EN/FR.
 - Catalogue uniquement non censuré et paliers de RAM.
 - Modèle d'image Z-Image-Turbo (stable-diffusion.cpp intégré).
-- Installeur Linux uniquement : vérification Sigstore obligatoire, règle
-  AppArmor exigée (pas de `--no-sandbox`), plus de restes macOS/Windows ni de
-  variables `LMX_*` dans l'installeur.
-- Source complète, script de construction depuis un clone propre, CI, tests,
-  SBOM et notices des composants tiers dans le dépôt.
+- Autorisations de l'agent : demander par défaut, passer outre en opt-in,
+  commandes shell et envois toujours confirmés, confirmations du contrôle PC
+  sans mode passer outre.
+- Installeur Linux uniquement : vérification Sigstore obligatoire sans chemin
+  non signé ni « depuis les sources », règle AppArmor exigée (pas de
+  `--no-sandbox`), plus de restes macOS/Windows ni de variables `LMX_*` dans
+  l'installeur.
+- Source complète, script de construction depuis un clone propre, CI sur deux
+  versions d'Ubuntu, tests unitaires (Rust + Node) et vrai test UI, SBOM
+  dynamique généré depuis les fichiers livrés, notices des composants tiers.

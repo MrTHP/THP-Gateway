@@ -13,8 +13,21 @@
   `https://github.com/MrTHP/THP-Gateway/.github/workflows/release.yml@refs/(heads/main|tags/vX.Y.Z)`.
 - The SHA-256 of the embedded payload is checked as an integrity control only;
   it is not the trust anchor.
-- A release also publishes `SBOM.cdx.json` (CycloneDX) and the tarball with its
-  checksum.
+- There is no unsigned or from-source install path in the installer:
+  `THPG_FROM_SOURCE` / `THPG_SRC` do not exist, a local tarball is accepted
+  only with its Sigstore bundle, and the in-app updater never invokes the
+  separately documented developer script `scripts/dev-install.sh` (unsigned
+  build from a checkout).
+- The updater spawns the installer with an allowlisted environment
+  (`installerEnv` in `app/dist/main/update.js`); inherited `THPG_*` / `LMX_*`
+  variables are dropped so a parent process cannot redirect the install or
+  inject a signature bundle.
+- A release also publishes `SBOM.cdx.json` (CycloneDX), generated from the
+  staged files (SHA-256 + size each), `engine/Cargo.lock`, Electron, Chromium,
+  stable-diffusion.cpp, ggml and the shipped licence notices, plus the tarball
+  with its checksum.
+- CI pins every GitHub Action by commit SHA and the Rust toolchain via
+  `rust-toolchain.toml` (1.100.1).
 
 Verify it yourself: see "Verify a download yourself" in the READMEs.
 
