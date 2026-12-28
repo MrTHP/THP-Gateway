@@ -5,3 +5,4 @@ node_modules/
 *.tar.gz
 *.sigstore.json
 *.bin
+!engine/src/deepseek/lists/*.bin
