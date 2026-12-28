@@ -508,7 +508,7 @@ fn handle(msg: Json, state: &Shared) {
             let wanted = msg.str_of("model").map(str::to_string);
             let want_variant = msg.str_of("variant").map(str::to_string);
             if msg.get("agent").and_then(|a| a.bool_of("pc")).unwrap_or(false) && !wanted.as_deref().unwrap_or("").starts_with("qwen4") {
-                ipc::send(&error(Some(&gid), "PC Maxxer works with Qwen 4 only."));
+                ipc::send(&error(Some(&gid), "THP Pilot works with Qwen 4 only."));
                 return;
             }
             if msg.get("agent").and_then(|a| a.bool_of("video")).unwrap_or(false) && !wanted.as_deref().unwrap_or("").starts_with("qwen") {

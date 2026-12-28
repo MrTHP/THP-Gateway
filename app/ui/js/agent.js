@@ -121,9 +121,13 @@ function finishRow(row, s, on) {
         row.append(h('div', { class: 'tool-ask' }, h('span', { class: 'ask-text' }, `Allow the AI to ${what}?`), ...buttons));
     }
     if (s.status === 'question') {
+        // PC-mode approvals are explicit and single-use: the approve button
+        // sends the THPG_APPROVED:<fingerprint> token the engine binds to
+        // the exact action. Free text never approves anything.
+        const fp = s.fingerprint ?? '';
         const input = h('input', { class: 'ask-input', type: 'text', placeholder: 'Type your answer…' });
-        const sendIt = () => {
-            const v = input.value.trim();
+        const sendIt = (text) => {
+            const v = (text ?? input.value).trim();
             if (v)
                 on.answer(s, v);
         };
@@ -131,7 +135,10 @@ function finishRow(row, s, on) {
             if (e.key === 'Enter')
                 sendIt();
         });
-        row.append(h('div', { class: 'tool-ask question' }, h('div', { class: 'ask-q' }, s.question ?? ''), h('div', { class: 'ask-line' }, input, h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: sendIt }, 'Send'))));
+        const lineButtons = [h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => sendIt() }, 'Send')];
+        if (fp)
+            lineButtons.unshift(h('button', { class: 'btn btn-sm btn-primary', type: 'button', title: `Approve only this action: ${fp}. It expires after one use.`, onclick: () => sendIt(`THPG_APPROVED:${fp}`) }, 'Approve this action'));
+        row.append(h('div', { class: 'tool-ask question' }, h('div', { class: 'ask-q' }, s.question ?? ''), h('div', { class: 'ask-line' }, input, ...lineButtons)));
         setTimeout(() => input.focus(), 0);
     }
     return row;

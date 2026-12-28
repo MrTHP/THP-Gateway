@@ -380,7 +380,7 @@ pub fn real_foreground() -> isize {
 
 pub fn observe() -> Result<View, String> {
     if !trusted(false) && !trusted(true) {
-        return Err("PC Maxxer needs Accessibility access on this Mac. Open System Settings → Privacy & Security → Accessibility, turn on THP Gateway, then try again.".into());
+        return Err("THP Pilot needs Accessibility access on this Mac. Open System Settings → Privacy & Security → Accessibility, turn on THP Gateway, then try again.".into());
     }
     let app = front_app();
     let app_name = attr_str(app.0, "AXTitle");

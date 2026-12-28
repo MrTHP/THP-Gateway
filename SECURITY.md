@@ -4,9 +4,11 @@
 
 - Releases are built in GitHub Actions from a clean checkout by
   `.github/workflows/release.yml`.
-- `THP-Gateway-linux-x64.run` is signed with **Sigstore / Cosign (keyless)**
-  using the workflow's GitHub OIDC identity. The signature bundle is published
-  as `THP-Gateway-linux-x64.run.sigstore.json`.
+- `THP-Gateway-linux-x64.run` and the published tarball
+  `THP-Gateway-linux-x64.tar.gz` are signed with **Sigstore / Cosign (keyless)**
+  using the workflow's GitHub OIDC identity. The signature bundles are published
+  as `THP-Gateway-linux-x64.run.sigstore.json` and
+  `THP-Gateway-linux-x64.tar.gz.sigstore.json`.
 - The installer verifies that signature **before** unpacking anything and
   aborts (installing nothing) when the bundle is missing, the signature is
   invalid, or the signing identity is not

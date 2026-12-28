@@ -167,10 +167,20 @@ check('agent permissions: ask by default, bypass opt-in, PC mode does not force 
   assert(/You are THP Gateway/.test(tools) && !/You are LocalMaxxer/.test(tools), 'engine system prompt must be rebranded');
   const runtime = read('engine/src/runtime.rs');
   assert(/tools::always_sensitive\(call\)/.test(runtime), 'runtime must not let always-sensitive tools become always-allowed');
+  assert(/tools::allow_key\(call\)/.test(runtime), 'runtime must key chat allowances by tool and action');
+  assert(/tools::parse_approval/.test(runtime) && /crate::desktop::arm_approval/.test(runtime), 'PC approvals must be explicit, fingerprinted and armed in the engine');
+  assert(!/agreed = o\.ok/.test(runtime), 'a free-text answer must never become a PC approval');
   const agent = read('app/ui/js/agent.js');
   assert(/s\.sticky !== false/.test(agent), 'ask UI must hide "Allow for this chat" for always-sensitive tools');
+  assert(/THPG_APPROVED:\$\{fp\}/.test(agent), 'PC approve control must emit the fingerprinted approval token');
+  const toolsSrc = read('engine/src/tools.rs');
+  assert(/is_sensitive_web/.test(toolsSrc) && /allow_key/.test(toolsSrc), 'engine must treat sensitive browser actions as always-confirmed and key allowances by action');
+  const desktop = read('engine/src/desktop.rs');
+  assert(/take_approval/.test(desktop) && /needs_confirmation/.test(desktop), 'desktop act() must consume a fingerprinted approval for risky actions');
+  assert(!/\[.*PC Maxxer|LocalMaxxer/.test(desktop) && !/PC Maxxer/.test(runtime), 'engine strings must be fully rebranded (no PC Maxxer)');
   const fr = JSON.parse(read('app/ui/locales/fr.json'));
-  assert(fr['The AI edits and writes files without asking. Shell commands, file uploads and risky PC actions still ask.'], 'fr.json must translate the new bypass description');
+  assert(fr['The AI edits and writes files without asking. Shell commands, file uploads, browser clicks/typing and risky PC actions still ask.'], 'fr.json must translate the new bypass description');
+  assert(fr['Approve this action'], 'fr.json must translate the PC approve control');
 });
 
 // 8. Packaging: explicit file list, SBOM from staged tree + lockfile.

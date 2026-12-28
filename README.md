@@ -89,7 +89,8 @@ issuer `https://token.actions.githubusercontent.com`). If the signature is
 missing or invalid, installation stops and nothing is installed. The
 installer has **no unsigned or from-source path**: `THPG_FROM_SOURCE` /
 `THPG_SRC` do not exist, and a local tarball (`THPG_TARBALL`) is accepted only
-with its Sigstore bundle. The SHA-256 of the embedded payload is an additional
+with its Sigstore bundle (`THP-Gateway-linux-x64.tar.gz.sigstore.json`, published
+with every release). The SHA-256 of the embedded payload is an additional
 integrity check, not the trust anchor.
 
 On systems that restrict unprivileged user namespaces (Ubuntu 24.04+, Debian

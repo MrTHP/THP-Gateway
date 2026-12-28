@@ -488,7 +488,7 @@ export function runMain(root, ctx, onRescan) {
                         title: 'Permissions',
                         items: [
                             { label: 'Ask first', sub: 'The AI asks before editing files, running commands or typing into web pages.', icon: 'shield', checked: permMode === 'ask', onClick: () => { permMode = 'ask'; store.save('permMode2', permMode); renderControls(); } },
-                            { label: 'Bypass permissions', sub: 'The AI edits and writes files without asking. Shell commands, file uploads and risky PC actions still ask.', icon: 'unlock', checked: permMode === 'bypass', onClick: () => { permMode = 'bypass'; store.save('permMode2', permMode); renderControls(); } },
+                            { label: 'Bypass permissions', sub: 'The AI edits and writes files without asking. Shell commands, file uploads, browser clicks/typing and risky PC actions still ask.', icon: 'unlock', checked: permMode === 'bypass', onClick: () => { permMode = 'bypass'; store.save('permMode2', permMode); renderControls(); } },
                         ],
                     }],
             })
@@ -1359,7 +1359,11 @@ export function runMain(root, ctx, onRescan) {
                 return;
             send({ type: 'tool_decision', id: active.id, call: s.call, allow, always });
             if (allow && always && active.chat && s.name) {
-                active.chat.allow = Array.from(new Set([...(active.chat.allow ?? []), s.name]));
+                // Browser allowances are keyed by action (browser:click,
+                // browser:download, ...): allowing downloads must never
+                // cover a later click, purchase, send or publish.
+                const key = s.name === 'browser' ? `browser:${String(s.args?.action ?? '').toLowerCase()}` : s.name;
+                active.chat.allow = Array.from(new Set([...(active.chat.allow ?? []), key]));
             }
             s.status = allow ? 'running' : 'denied';
             scheduleRender();
@@ -2427,6 +2431,7 @@ export function runMain(root, ctx, onRescan) {
             if (s) {
                 s.status = 'question';
                 s.question = m.question;
+                s.fingerprint = m.fingerprint ?? '';
             }
         }
         else if (m.type === 'tool_result') {

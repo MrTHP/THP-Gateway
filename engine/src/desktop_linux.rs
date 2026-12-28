@@ -593,7 +593,7 @@ pub fn input_ready(kind: &str) -> Result<(), String> {
         return Ok(());
     }
     let t = target_title();
-    let what = if t.is_empty() { "The window PC Maxxer works in".to_string() } else { format!("\"{t}\"") };
+    let what = if t.is_empty() { "The window THP Pilot works in".to_string() } else { format!("\"{t}\"") };
     if kind == "text" {
         return Err(format!("{what} is not the window in front, so typing would reach another app. Type into a field by id (type with id and text), or ask the user to click on that window."));
     }
@@ -1310,7 +1310,7 @@ pub fn close(title: &str) -> Result<(String, bool), String> {
     .unwrap_or(false);
     if !pressed {
         if !active || x11().is_none() {
-            return Err(format!("\"{label}\" has no Close button PC Maxxer can press, and it is not the window in front, so Alt+F4 would close another app. Ask the user to close it."));
+            return Err(format!("\"{label}\" has no Close button THP Pilot can press, and it is not the window in front, so Alt+F4 would close another app. Ask the user to close it."));
         }
         *lock(&TARGET) = Some(acc.clone());
         let keys: Vec<Key> = ["alt", "f4"].iter().filter_map(|k| vk_of(k)).collect();

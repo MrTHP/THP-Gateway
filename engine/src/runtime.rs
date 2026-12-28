@@ -2329,14 +2329,16 @@ fn run_tool(id: &str, cid: &str, room: usize, call: &tokenizer::ToolCall, cfg: &
     let base = || Json::obj().set("id", id).set("call", cid).set("name", call.name.as_str()).set("kind", tools::kind(&call.name)).set("label", tools::label(&call.name)).set("args", args_json(call));
     ipc::send(&base().set("type", "tool_call"));
     // Shell commands and browser uploads never become "always allowed": each
-    // one asks again, even in bypass mode.
+    // one asks again, even in bypass mode. Chat-scoped allowances are keyed
+    // by tool AND action, so allowing one browser action never covers another.
     let sticky = !tools::always_sensitive(call);
-    if tools::needs_approval(call, cfg) && !(sticky && always.contains(&call.name)) {
+    let allow_key = tools::allow_key(call);
+    if tools::needs_approval(call, cfg) && !(sticky && always.contains(&allow_key)) {
         ipc::send(&base().set("type", "tool_ask").set("preview", tools::preview(call, cfg)).set("sticky", sticky));
         match wait_for(rx, cid, cancel) {
             Some(AgentMsg::Decision { allow: true, always: a, .. }) => {
                 if a && sticky {
-                    always.insert(call.name.clone());
+                    always.insert(allow_key);
                 }
             }
             _ => {
@@ -2349,9 +2351,17 @@ fn run_tool(id: &str, cid: &str, room: usize, call: &tokenizer::ToolCall, cfg: &
     ipc::send(&Json::obj().set("type", "tool_start").set("id", id).set("call", cid));
     let t0 = Instant::now();
     let out = if call.name == "ask" || call.name == "ask_user" {
-        ipc::send(&base().set("type", "tool_question").set("question", tools::arg(call, "question").unwrap_or("")));
+        // In PC mode the question must name the exact action the model wants
+        // approved: the fingerprint travels with the question so the UI can
+        // offer a single-use "Approve this action" control bound to it.
+        let fp = if cfg.pc { tools::pc_fingerprint(call) } else { String::new() };
+        let mut q = base().set("type", "tool_question").set("question", tools::arg(call, "question").unwrap_or(""));
+        if !fp.is_empty() {
+            q = q.set("fingerprint", fp);
+        }
+        ipc::send(&q);
         match wait_for(rx, cid, cancel) {
-            Some(AgentMsg::Answer { text, .. }) => tools::ToolOut { ok: true, model: format!("The user answered: {text}"), title: "You answered".into(), detail: text, path: None, added: 0, removed: 0 },
+            Some(AgentMsg::Answer { text, .. }) => tools::ToolOut { detail: text.clone(), ..tools::answer_out(&text) },
             _ => tools::ToolOut::err("No answer", "The user did not answer."),
         }
     } else if tools::is_delegated(call) {
@@ -2616,7 +2626,7 @@ pub fn generate_agent(engine: Arc<Engine>, id: String, mut messages: Vec<ChatMes
             messages = s.with(&format!("{PC_TASK}{task}"));
         }
         if first_turn {
-            ipc::send(&Json::obj().set("type", "skill").set("id", &id).set("name", "pc").set("label", "PC Maxxer"));
+            ipc::send(&Json::obj().set("type", "skill").set("id", &id).set("name", "pc").set("label", "THP Pilot"));
         }
         1
     } else if video_skill {
@@ -2657,7 +2667,7 @@ pub fn generate_agent(engine: Arc<Engine>, id: String, mut messages: Vec<ChatMes
     let mut seen_text: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut stuck = 0usize;
     let mut row = (String::new(), 0usize);
-    let mut agreed = false;
+    let mut pending_ask: Option<String> = None;
     let mut query = String::new();
     let after_web = messages.iter().rposition(|m| m.role == "user").map(|u| messages[..u].iter().any(|m| m.tool_calls.iter().any(|c| tools::kind(&c.name) == "web"))).unwrap_or(false);
     let own = engine.deep.is_some() && !cfg.pc && !video_skill;
@@ -2765,11 +2775,19 @@ pub fn generate_agent(engine: Arc<Engine>, id: String, mut messages: Vec<ChatMes
                     continue;
                 }
                 let more = cfg.pc && call.name == "computer" && turn.calls.get(k + 1).map(|c| c.name == "computer").unwrap_or(false);
-                let unasked = cfg.pc && !agreed && tools::arg(call, "confirmed").is_some();
+                // PC confirmation gate: `confirmed=true` is honoured only when
+                // it matches the one pending explicit user approval (same
+                // action, same target). A model-supplied `confirmed` that does
+                // not match is stripped here, so the engine can only refuse
+                // it downstream with "ask first". Each approval is consumed
+                // by the first risky action that uses it, never reused.
+                let mut pc_guard_note: Option<String> = None;
+                let unasked = cfg.pc && tools::arg(call, "confirmed").is_some() && !tools::pc_confirmation_ok(pending_ask.as_ref(), call);
                 let joined = if more || unasked {
                     let mut c = call.clone();
                     if unasked {
                         c.args.retain(|(k, _)| k != "confirmed");
+                        pc_guard_note = Some("confirmed=true was removed: no matching user approval is pending. Ask the user with ask, then repeat the exact action with confirmed=true only after they agree.".to_string());
                     }
                     if more {
                         c.args.push(("brief".into(), "true".into()));
@@ -2834,9 +2852,27 @@ pub fn generate_agent(engine: Arc<Engine>, id: String, mut messages: Vec<ChatMes
                 ran += 1;
                 let told = o.model.clone();
                 if cfg.pc && call.name == "ask" {
-                    agreed = o.ok;
+                    // Only an explicit, unambiguous "yes" (or the UI's exact
+                    // approval token) arms the next risky PC action. Any other
+                    // answer — including "no" — clears the pending approval.
+                    let answer = o.detail.clone();
+                    pending_ask = tools::parse_approval(&answer);
+                    if let Some(fp) = &pending_ask {
+                        crate::desktop::arm_approval(fp);
+                        o.model.push_str(&format!("\n[User approval recorded for: {fp}. Repeat that exact action now with confirmed=true. It expires after that single action.]"));
+                    } else {
+                        pc_guard_note = Some("The user did not clearly agree, so no PC action is approved. Do not set confirmed=true for anything. Continue only with what the user asked for, or stop and report.".to_string());
+                    }
                 }
                 if cfg.pc && call.name == "computer" {
+                    // Consume the approval on the first risky action that
+                    // carries confirmed=true, whether it succeeds or not.
+                    if tools::arg(call, "confirmed").is_some() && tools::pc_confirmation_ok(pending_ask.as_ref(), call) {
+                        pending_ask = None;
+                    }
+                    if let Some(note) = pc_guard_note.clone() {
+                        o.model.push_str(&format!("\n[{note}]"));
+                    }
                     if o.ok {
                         let looked = matches!(tools::arg(call, "action").unwrap_or("look").trim().to_lowercase().as_str(), "look" | "wait" | "move");
                         worked = worked || !looked;

@@ -304,7 +304,7 @@ pub fn pc_schema() -> String {
     let mut s = String::new();
     s += &tool(
         "computer",
-        "Control this PC. action: open (app: an app name, a file or folder path, or a website address); close (window: part of its title; the app itself asks about unsaved work); focus (window: part of its title); click, double_click, right_click (id, or x and y); type (text, optional id to click first, enter=true presses Enter after); key (keys like ctrl+s, enter, alt+tab); scroll (amount, positive is down; optional id or x,y); drag (id or x,y to to_id or to_x,to_y); move (id or x,y); wait (ms, only while something is still loading); look (lists more controls; with text, finds controls by name). Set confirmed=true only after the user agreed with ask.",
+        "Control this PC. action: open (app: an app name, a file or folder path, or a website address); close (window: part of its title; the app itself asks about unsaved work); focus (window: part of its title); click, double_click, right_click (id, or x and y); type (text, optional id to click first, enter=true presses Enter after); key (keys like ctrl+s, enter, alt+tab); scroll (amount, positive is down; optional id or x,y); drag (id or x,y to to_id or to_x,to_y); move (id or x,y); wait (ms, only while something is still loading); look (lists more controls; with text, finds controls by name). Set confirmed=true only after the user agreed with ask, naming the exact action and target in your question. The approval covers that one action only.",
         &[("action", "string", ""), ("id", "string", "number or exact name of the control"), ("x", "integer", ""), ("y", "integer", ""), ("to_id", "string", ""), ("to_x", "integer", ""), ("to_y", "integer", ""), ("text", "string", ""), ("enter", "boolean", ""), ("keys", "string", ""), ("app", "string", ""), ("window", "string", ""), ("amount", "integer", ""), ("ms", "integer", ""), ("confirmed", "boolean", "")],
         &["action"],
     );
@@ -328,7 +328,7 @@ How to work:
 
 Safety:
 - Only touch what the user asked for. Never delete, move, rename or overwrite anything else. Close only the app or window the user named, with close; if it asks about unsaved work, ask the user what to do.
-- Before anything that deletes, sends, posts, buys, pays, signs out, installs or changes settings, ask the user with ask, then repeat the action with confirmed=true.
+- Before anything that deletes, sends, posts, buys, pays, signs out, installs or changes settings, ask the user with ask, naming the exact action and its target, then repeat that one action with confirmed=true. Never set confirmed=true for anything the user did not approve in that exact form; each approval covers a single action and expires after it.
 - Never type passwords or payment details; ask the user to type them.
 - If the user presses Esc or Stop, everything stops."###;
 
@@ -682,10 +682,107 @@ pub fn shell_exec(c: &ToolCall) -> bool {
 }
 
 /// Actions that always need an explicit user confirmation, even when the user
-/// turned on the bypass permission mode: shell commands and browser file
-/// uploads. "Allow for this chat" never applies to them either.
+/// turned on the bypass permission mode: shell commands, browser file uploads
+/// and any browser action that can spend money, send or publish something
+/// (click, key/enter, right-click, type, select). "Allow for this chat" never
+/// applies to them either, and bypass mode does not skip them.
 pub fn always_sensitive(c: &ToolCall) -> bool {
-    shell_exec(c) || is_upload(c)
+    shell_exec(c) || is_upload(c) || is_sensitive_web(c)
+}
+
+/// True for browser actions that can change state on a page in a way that
+/// matters: clicking, typing, pressing keys, selecting, right-clicking and
+/// downloading. Read-only browser actions (open, read, search, scroll, find,
+/// hover, copy) are not sensitive.
+pub fn is_sensitive_web(c: &ToolCall) -> bool {
+    c.name == "browser" && matches!(arg(c, "action").map(|a| a.trim().to_ascii_lowercase()).as_deref(), Some("click") | Some("type") | Some("key") | Some("select") | Some("rightclick") | Some("download"))
+}
+
+/// Chat-scoped allowance key: tool name plus, for browser tools, the action.
+/// "Allow for this chat" for browser:download must never cover
+/// browser:click (a purchase) or any other action.
+pub fn allow_key(c: &ToolCall) -> String {
+    match c.name.as_str() {
+        "browser" => format!("browser:{}", arg(c, "action").unwrap_or("").trim().to_ascii_lowercase()),
+        _ => c.name.clone(),
+    }
+}
+
+/// Whether an allowance key from the chat grants this call. For browser tools
+/// the action must match exactly; a bare tool name never covers a browser
+/// action (that was the 1.6.1 hole: one generic "browser" allowance covered
+/// every later click, purchase, send and publish).
+pub fn allowance_covers(key: &str, c: &ToolCall) -> bool {
+    key == allow_key(c)
+}
+
+/// Normalised fingerprint of a PC action: lowercased action + target, with
+/// the model's confirmed/brief flags removed. Two calls only match when
+/// they describe the same action on the same target.
+pub fn pc_fingerprint(c: &ToolCall) -> String {
+    let action = arg(c, "action").unwrap_or("").trim().to_ascii_lowercase();
+    let target = arg(c, "id").or_else(|| arg(c, "app")).or_else(|| arg(c, "text")).or_else(|| arg(c, "window")).or_else(|| arg(c, "x")).unwrap_or("");
+    let mut parts: Vec<String> = Vec::new();
+    if !action.is_empty() {
+        parts.push(action);
+    }
+    let t = target.trim().to_ascii_lowercase();
+    if !t.is_empty() {
+        parts.push(t);
+    }
+    // Include coordinates when present so an x/y click cannot reuse an
+    // approval granted for a named control (or vice versa).
+    let has_xy = arg(c, "x").is_some() || arg(c, "y").is_some();
+    if has_xy && arg(c, "id").is_none() {
+        let x = arg(c, "x").unwrap_or("");
+        let y = arg(c, "y").unwrap_or("");
+        parts.push(format!("{x},{y}"));
+    }
+    parts.join("|")
+}
+
+/// Parse a user answer to an `ask` question into an approval fingerprint.
+///
+/// Accepts exactly the UI approval token `THPG_APPROVED:<fingerprint>` on
+/// its own line. Anything else — "yes", "no", "oui", mixed or long answers —
+/// returns None: no PC action is approved. A bare free-text "yes" carries no
+/// fingerprint, so it can never authorise a specific action; the UI emits
+/// the token only from its explicit approve control.
+pub fn parse_approval(answer: &str) -> Option<String> {
+    let raw = answer.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    for line in raw.lines() {
+        let l = line.trim();
+        if let Some(fp) = l.strip_prefix("THPG_APPROVED:") {
+            let fp = fp.trim();
+            if !fp.is_empty() {
+                return Some(fp.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Whether `pending` (from `parse_approval`) authorises this PC call.
+/// Requires the call to carry confirmed=true AND to fingerprint-match the
+/// approval exactly. A bare or missing approval never matches.
+pub fn pc_confirmation_ok(pending: Option<&String>, c: &ToolCall) -> bool {
+    let Some(fp) = pending else { return false };
+    if fp.trim().is_empty() {
+        return false;
+    }
+    let confirmed = arg(c, "confirmed").map(|v| v.trim().eq_ignore_ascii_case("true")).unwrap_or(false);
+    confirmed && pc_fingerprint(c) == fp.as_str()
+}
+
+/// Build the approval ToolOut for an `ask` answer. `ok` is true only when
+/// the answer is an explicit approval token; a plain "no" (or anything
+/// else) is reported as a refusal so `agreed = o.ok` can never lie again.
+pub fn answer_out(text: &str) -> ToolOut {
+    let approved = parse_approval(text).is_some();
+    ToolOut { ok: approved, model: format!("The user answered: {text}"), title: "You answered".into(), detail: text.to_string(), path: None, added: 0, removed: 0 }
 }
 
 pub fn needs_approval(c: &ToolCall, cfg: &AgentCfg) -> bool {
@@ -1484,5 +1581,90 @@ mod tests {
         assert!(STATIC_PROMPT.starts_with("You are THP Gateway"));
         assert!(!STATIC_PROMPT.contains("LocalMaxxer"));
         assert!(!PC_PROMPT.contains("LocalMaxxer"));
+    }
+
+    #[test]
+    fn browser_sensitive_actions_always_ask_even_in_bypass() {
+        for act in ["click", "type", "key", "select", "rightclick", "download"] {
+            let c = call("browser", &[("action", act), ("ref", "1")]);
+            assert!(always_sensitive(&c), "browser:{act} must always ask");
+            assert!(needs_approval(&c, &agent(true)), "browser:{act} must ask even in bypass mode");
+            assert!(needs_approval(&c, &agent(false)), "browser:{act} must ask in ask mode");
+        }
+    }
+
+    #[test]
+    fn browser_readonly_actions_do_not_ask() {
+        for act in ["open", "read", "search", "scroll", "find", "hover", "copy", "tabs"] {
+            let c = call("browser", &[("action", act), ("url", "https://example.com")]);
+            assert!(!always_sensitive(&c), "browser:{act} must not be always-sensitive");
+            assert!(!needs_approval(&c, &agent(true)));
+            assert!(!needs_approval(&c, &agent(false)), "browser:{act} must not ask");
+        }
+    }
+
+    #[test]
+    fn allowance_is_keyed_by_tool_and_action() {
+        let dl = call("browser", &[("action", "download"), ("url", "https://example.com/f.zip")]);
+        let ck = call("browser", &[("action", "click"), ("ref", "1")]);
+        assert_eq!(allow_key(&dl), "browser:download");
+        assert_eq!(allow_key(&ck), "browser:click");
+        assert!(allowance_covers("browser:download", &dl));
+        assert!(!allowance_covers("browser:download", &ck), "a download allowance must never cover a click");
+        assert!(!allowance_covers("browser", &ck), "a bare tool name must never cover a browser action");
+        assert!(!allowance_covers("browser", &dl));
+        let w = call("write", &[("path", "a.txt"), ("content", "x")]);
+        assert_eq!(allow_key(&w), "write");
+        assert!(allowance_covers("write", &w));
+    }
+
+    #[test]
+    fn pc_approval_requires_exact_token_and_fingerprint() {
+        // "no" approves nothing.
+        assert_eq!(parse_approval("non"), None);
+        assert_eq!(parse_approval("no"), None);
+        assert_eq!(parse_approval("pas maintenant"), None);
+        assert_eq!(parse_approval(""), None);
+        // A bare free-text yes carries no fingerprint: approves nothing.
+        assert_eq!(parse_approval("yes"), None);
+        assert_eq!(parse_approval("oui"), None);
+        // Only the explicit UI token approves, with its fingerprint.
+        assert_eq!(parse_approval("THPG_APPROVED:click|buy now"), Some("click|buy now".to_string()));
+        assert_eq!(parse_approval("voici\nTHPG_APPROVED:open|setup.exe"), Some("open|setup.exe".to_string()));
+
+        let approved = call("computer", &[("action", "click"), ("id", "Buy now"), ("confirmed", "true")]);
+        let pending = Some(pc_fingerprint(&approved));
+        assert_eq!(pending.as_deref(), Some("click|buy now"));
+        assert!(pc_confirmation_ok(pending.as_ref(), &approved));
+
+        // A second, different risky action never reuses the approval.
+        let other = call("computer", &[("action", "click"), ("id", "Pay"), ("confirmed", "true")]);
+        assert!(!pc_confirmation_ok(pending.as_ref(), &other));
+
+        // Without confirmed=true the repeat is not authorised either.
+        let bare = call("computer", &[("action", "click"), ("id", "Buy now")]);
+        assert!(!pc_confirmation_ok(pending.as_ref(), &bare));
+
+        // Without any pending approval, confirmed=true alone is worthless.
+        assert!(!pc_confirmation_ok(None, &approved));
+    }
+
+    #[test]
+    fn pc_fingerprint_binds_action_target_and_coordinates() {
+        let named = call("computer", &[("action", "click"), ("id", "Delete file")]);
+        let coords = call("computer", &[("action", "click"), ("x", "100"), ("y", "200")]);
+        assert_eq!(pc_fingerprint(&named), "click|delete file");
+        assert_eq!(pc_fingerprint(&coords), "click|100|100,200");
+        assert_ne!(pc_fingerprint(&named), pc_fingerprint(&coords));
+        let confirmed = call("computer", &[("action", "click"), ("id", "Delete file"), ("confirmed", "true"), ("brief", "true")]);
+        assert_eq!(pc_fingerprint(&confirmed), "click|delete file", "flags must not enter the fingerprint");
+    }
+
+    #[test]
+    fn answer_out_is_ok_only_for_explicit_approval() {
+        assert!(!answer_out("no").ok);
+        assert!(!answer_out("non, pas maintenant").ok);
+        assert!(!answer_out("yes").ok, "a bare yes is not an approval");
+        assert!(answer_out("THPG_APPROVED:click|buy now").ok);
     }
 }

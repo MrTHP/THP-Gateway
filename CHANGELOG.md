@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.6.2
+
+- **Confirmation du mode PC réparée (bloqueur de revue 1.6.1)** : une action
+  PC risquée ne procède plus sur la base d'un `confirmed=true` fourni par le
+  modèle ni d'une réponse libre. Le moteur exige une approbation explicite
+  liée à l'identifiant et au contenu de l'appel : l'interface émet un jeton
+  `THPG_APPROVED:<empreinte>` (bouton « Approuver cette action »), le moteur
+  l'arme pour cette seule action (`desktop::arm_approval`) et la consomme au
+  premier usage ; un « non », un « oui » libre ou une correspondance
+  différente refusent. `tools::answer_out` n'est plus `ok` que pour un jeton
+  explicite. Tests : « non », jeton absent, deuxième action risquée, clic par
+  coordonnées.
+- **Autorisations navigateur restreintes par action (bloqueur 1.6.1)** :
+  `always_sensitive` inclut désormais les clics, saisies, touches, sélections,
+  clics droits et téléchargements navigateur (`is_sensitive_web`) — ils
+  demandent une confirmation à chaque fois, même en mode « passer outre », et
+  « Autoriser pour cette discussion » est masqué. Les autorisations de session
+  sont indexées par outil **et** action (`browser:download` ≠ `browser:click`) ;
+  un nom d'outil nu ne couvre jamais une action navigateur.
+- **CI de release corrigée (bloqueur 1.6.1)** : le test négatif qui exigeait
+  « No Sigstore signature » pour un run signé avec `THPG_FROM_SOURCE` ignoré
+  comparait le bundle d'une release précédente à une charge reconstruite non
+  reproductible (échec du run #7, log vérifié). Le test vérifie maintenant les
+  deux cas locaux : signé + variables source ignorées → installation réussie ;
+  non signé → refus fermé. Le tarball publié est désormais signé avec son
+  bundle Sigstore (`THP-Gateway-linux-x64.tar.gz.sigstore.json`), comme
+  l'exige l'installeur pour une archive locale.
+- **Rebranding terminé** : plus aucune occurrence « PC Maxxer » /
+  « LocalMaxxer » dans les chaînes visibles du moteur (`THP Pilot`).
+
 ## 1.6.1
 
 - **Autorisations : demander par défaut.** Le mode de permission par défaut est

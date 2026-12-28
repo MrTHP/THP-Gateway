@@ -8,11 +8,46 @@ use std::time::{Duration, Instant};
 
 pub static STOP: AtomicBool = AtomicBool::new(false);
 static HOOKED: AtomicBool = AtomicBool::new(false);
+/// Fingerprints of PC actions the user explicitly approved in this session,
+/// armed by `runtime` after a `THPG_APPROVED:` answer and consumed on first
+/// use. Defence in depth: `act()` refuses a risky action whenever the call's
+/// fingerprint is not in this set, even if `confirmed=true` was supplied.
+static APPROVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 #[cfg(windows)]
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 pub static SESSION: AtomicU64 = AtomicU64::new(0);
 static LAST: Mutex<Screen> = Mutex::new(Screen { items: Vec::new(), hidden: Vec::new(), next: 1, windows: Vec::new() });
 static LAST_TITLE: Mutex<String> = Mutex::new(String::new());
+
+/// Arm an approved fingerprint so the matching risky PC action may proceed
+/// exactly once. Called by `runtime` when the user approves via the UI.
+pub fn arm_approval(fp: &str) {
+    let fp = fp.trim();
+    if fp.is_empty() {
+        return;
+    }
+    let mut v = APPROVED.lock().unwrap_or_else(|e| e.into_inner());
+    if !v.iter().any(|x| x == fp) {
+        v.push(fp.to_string());
+    }
+}
+
+/// Consume an armed fingerprint if present. Returns true when the action
+/// was approved (and the approval is now spent).
+pub fn take_approval(fp: &str) -> bool {
+    let mut v = APPROVED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = v.iter().position(|x| x == fp) {
+        v.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+/// Whether a fingerprint is currently armed (without consuming it).
+pub fn has_approval(fp: &str) -> bool {
+    APPROVED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x == fp)
+}
 
 pub const MARK: &str = "Controls (number role name):";
 pub const SAME: &str = "Nothing changed.";
@@ -903,7 +938,7 @@ mod imp;
 mod imp {
     use super::{Item, View};
     pub type Key = u32;
-    const NO: &str = "PC Maxxer works on Windows, Linux and macOS.";
+    const NO: &str = "THP Pilot works on Windows, Linux and macOS.";
     pub fn observe() -> Result<View, String> {
         Err(NO.into())
     }
@@ -1329,6 +1364,44 @@ fn risky_name(s: &str) -> Option<&'static str> {
     RISKY.iter().chain(mac).find(|w| line.contains(&format!(" {w} "))).copied()
 }
 
+/// Whether a PC call is risky enough that `act()` must require an explicit
+/// user approval (armed fingerprint) before performing it. Covers the
+/// checks that can be decided without the screen: risky opens, coordinate
+/// clicks (a named control keeps its existing RISKY-word screen check in
+/// `act()`), typing into a terminal and destructive keys. Screen-dependent
+/// checks (focused control, terminal) stay inline in `act()`.
+pub fn needs_confirmation(c: &ToolCall) -> bool {
+    let action = arg(c, "action").unwrap_or("look").trim().to_ascii_lowercase();
+    if matches!(action.as_str(), "open") {
+        let what = arg(c, "app").or(arg(c, "text")).unwrap_or("").trim();
+        if !what.is_empty() && site_of(what).is_none() && risky_open(what) {
+            return true;
+        }
+        return false;
+    }
+    if matches!(action.as_str(), "click" | "double_click" | "right_click") {
+        // Named controls keep their existing RISKY-word check in act();
+        // a coordinate click cannot be proven safe without the screen.
+        if arg(c, "id").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+            return false; // screened + RISKY check inside act()
+        }
+        return true;
+    }
+    if action == "type" {
+        return in_terminal();
+    }
+    if matches!(action.as_str(), "key" | "keys" | "hotkey") {
+        let raw = arg(c, "keys").or(arg(c, "text")).unwrap_or("").to_ascii_lowercase();
+        let low = raw.replace(' ', "");
+        if low.contains("shift+delete") || low.contains("shift+del") {
+            return true;
+        }
+        // Screen-dependent checks (focused control, terminal) stay inline.
+        return false;
+    }
+    false
+}
+
 #[cfg(target_os = "linux")]
 pub fn focused_item() -> Option<Item> {
     focused()
@@ -1556,6 +1629,15 @@ pub fn act(c: &ToolCall) -> Result<String, String> {
     let action = arg(c, "action").unwrap_or("look").trim().to_lowercase();
     imp::real_foreground();
     let brief = yes(c, "brief");
+    let need_risky = needs_confirmation(c);
+    let fp = crate::tools::pc_fingerprint(c);
+    // Defence in depth: a risky PC action proceeds only when the user
+    // explicitly approved this exact action (fingerprint armed by runtime
+    // after a THPG_APPROVED answer). A model-supplied confirmed=true alone
+    // is never enough. The approval is consumed here, on first use.
+    if need_risky && !take_approval(&fp) {
+        return Err(format!("\"{}\" needs the user's explicit approval for this exact action. Ask the user with ask (include the action and its target), wait for their approval, then repeat this call with confirmed=true. The approval is spent after one use.", action));
+    }
     let confirmed = yes(c, "confirmed");
     let settle = |ms: u64| std::thread::sleep(Duration::from_millis(ms));
     let before = front();
@@ -1728,7 +1810,7 @@ pub fn act(c: &ToolCall) -> Result<String, String> {
             #[cfg(target_os = "linux")]
             if imp::sandboxed(&what, site.is_some()) {
                 settle(900);
-                return Ok(format!("Opened {what}. It comes from the Snap Store, which keeps its controls hidden from PC Maxxer, so PC Maxxer cannot read or click inside it. Tell the user it is open and that they can take it from there."));
+                return Ok(format!("Opened {what}. It comes from the Snap Store, which keeps its controls hidden from THP Pilot, so THP Pilot cannot read or click inside it. Tell the user it is open and that they can take it from there."));
             }
             let came = wait_change(&before, 150, 650) || raise_new(&had) || wait_change(&before, 50, 1200) || raise_new(&had) || wait_change(&before, 50, 2500) || raise_new(&had);
             if came {
@@ -1861,6 +1943,14 @@ pub fn tool(c: &ToolCall) -> ToolOut {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn call(action: &str, extra: &[(&str, &str)]) -> ToolCall {
+        let mut args = vec![("action".to_string(), action.to_string())];
+        args.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        ToolCall { name: "computer".to_string(), args }
+    }
+
     #[test]
     fn risky_names_cover_delete_install_send_and_buy() {
         for n in ["Delete file", "Remove item", "Install app", "Buy now", "Pay", "Send message", "Uninstall"] {
@@ -1868,5 +1958,37 @@ mod tests {
         }
         assert!(super::risky_name("Save file").is_none());
         assert!(super::risky_name("Copy text").is_none());
+    }
+
+    #[test]
+    fn approval_is_consumed_once_and_bound_to_fingerprint() {
+        let c = call("click", &[("id", "Buy now"), ("confirmed", "true")]);
+        let fp = crate::tools::pc_fingerprint(&c);
+        assert_eq!(fp, "click|buy now");
+        assert!(!has_approval(&fp));
+        assert!(!take_approval(&fp), "no approval armed: must refuse");
+        arm_approval(&fp);
+        assert!(has_approval(&fp));
+        assert!(take_approval(&fp), "first use consumes the approval");
+        assert!(!has_approval(&fp));
+        assert!(!take_approval(&fp), "second risky action must not reuse it");
+        // A different target is never covered by an approval for another.
+        let other = call("click", &[("id", "Pay"), ("confirmed", "true")]);
+        assert!(!take_approval(&crate::tools::pc_fingerprint(&other)));
+    }
+
+    #[test]
+    fn needs_confirmation_covers_risky_open_and_coordinate_click() {
+        assert!(needs_confirmation(&call("open", &[("app", "setup.exe")])));
+        assert!(needs_confirmation(&call("open", &[("app", "powershell")])));
+        assert!(needs_confirmation(&call("open", &[("app", "evil.sh")])));
+        assert!(!needs_confirmation(&call("open", &[("app", "firefox")])));
+        assert!(!needs_confirmation(&call("open", &[("app", "https://example.com")])));
+        // Named controls keep their in-act() RISKY screen check.
+        assert!(!needs_confirmation(&call("click", &[("id", "Buy now")])));
+        assert!(needs_confirmation(&call("click", &[("x", "10"), ("y", "20")])));
+        assert!(needs_confirmation(&call("key", &[("keys", "shift+delete")])));
+        assert!(!needs_confirmation(&call("key", &[("keys", "ctrl+s")])));
+        assert!(!needs_confirmation(&call("look", &[])));
     }
 }

@@ -1,7 +1,7 @@
 {
   "name": "thp-gateway",
   "productName": "THP Gateway",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Uncensored local AI portal (Linux x86_64) — abliterated Qwen4, DeepSeek and LFM models, offline chat, images and agent tools. EN/FR",
   "author": "THP Gateway contributors",
   "license": "MIT",

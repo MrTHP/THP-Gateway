@@ -772,7 +772,7 @@ export default {
  "That version is no longer in the repository.": "Cette version n’est plus dans le dépôt.",
  "That video file is gone. It may have been moved or deleted.": "Ce fichier vidéo n’existe plus. Il a peut-être été déplacé ou supprimé.",
  "That was too short to hear anything.": "C’était trop court pour entendre quoi que ce soit.",
- "The AI edits and writes files without asking. Shell commands, file uploads and risky PC actions still ask.": "L’IA modifie et écrit des fichiers sans demander. Les commandes shell, les envois de fichiers et les actions risquées sur le PC demandent toujours confirmation.",
+ "The AI edits and writes files without asking. Shell commands, file uploads and risky PC actions still ask.": "L’IA modifie et écrit des fichiers sans demander. Les commandes shell, les envois de fichiers, les clics et saisies navigateur et les actions PC risquées demandent toujours une confirmation.",
  "The AI asks before editing files, running commands or typing into web pages.": "L’IA demande avant de modifier des fichiers, d’exécuter des commandes ou de saisir du texte dans des pages web.",
  "The AI can read and edit files in each chat’s folder, run commands and use the web when a question needs it, and just answers when it does not.": "L’IA peut lire et modifier les fichiers du dossier de chaque conversation, exécuter des commandes et utiliser le web quand une question le nécessite, et répond simplement sinon.",
  "The AI can work with files, run commands and use the web for agentic tasks.": "L’IA peut travailler avec des fichiers, exécuter des commandes et utiliser le web pour les tâches agentiques.",
@@ -1115,4 +1115,7 @@ export default {
  "· downloaded": "· téléchargé",
  "“{{0}}” does not appear on this page.": "« {{0}} » n’apparaît pas sur cette page.",
  "⚠ This does not fit in a context of {{0}} tokens. Pick a longer context under the message box, or send less at once.": "⚠ Cela ne tient pas dans un contexte de {{0}} tokens. Choisissez un contexte plus long sous la zone de message, ou envoyez moins à la fois.",
+ "Approve only this action: {{0}}. It expires after one use.": "Approuver uniquement cette action : {{0}}. Elle expire après un seul usage.",
+ "Approve this action": "Approuver cette action",
+ "The AI edits and writes files without asking. Shell commands, file uploads, browser clicks/typing and risky PC actions still ask.": "L’IA modifie et écrit des fichiers sans demander. Les commandes shell, les envois de fichiers, les clics et saisies navigateur et les actions PC risquées demandent toujours une confirmation.",
 };

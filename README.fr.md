@@ -95,9 +95,10 @@ Sigstore du fichier `.run` lui-même** (sans clé, OIDC GitHub Actions, identit�
 absente ou invalide, l'installation s'arrête et rien n'est installé.
 L'installeur n'a **aucun chemin non signé ni depuis les sources** :
 `THPG_FROM_SOURCE` / `THPG_SRC` n'existent pas, et une archive locale
-(`THPG_TARBALL`) n'est acceptée qu'avec son bundle Sigstore. Le SHA-256 de la
-charge utile intégrée est une vérification d'intégrité supplémentaire, pas
-l'ancre de confiance.
+(`THPG_TARBALL`) n'est acceptée qu'avec son bundle Sigstore
+(`THP-Gateway-linux-x64.tar.gz.sigstore.json`, publié à chaque release). Le
+SHA-256 de la charge utile intégrée est une vérification d'intégrité
+supplémentaire, pas l'ancre de confiance.
 
 Sur les systèmes qui restreignent les espaces de noms utilisateur non
 privilégiés (Ubuntu 24.04+, Debian 13+, Fedora), le bac à sable Chromium
