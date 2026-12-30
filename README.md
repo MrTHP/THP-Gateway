@@ -1,4 +1,4 @@
-# THP Gateway
+# THP Gateway (The High Performance Gateway)
 
 English | [Français](README.fr.md)
 
