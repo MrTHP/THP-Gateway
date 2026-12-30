@@ -1,6 +1,6 @@
-import { PC } from './dom.js';
 import { avcLevel, mux, vp9Config } from './mp4.js';
-import { KIT, KIT_ANIMALS, PROBE, takeNotes, wrapText } from './videoKit.js';
+import { LayoutCheck, PictureCheck, ownPieces } from './videoCheck.js';
+import { KIT, KIT_ANIMALS, forgive, freshFrame, lendTo, setLend, settleTitles, takeNotes, wrapText } from './videoKit.js';
 import { mixAudio } from './videoAudio.js';
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const KIT_NAMES = Object.keys(KIT);
@@ -8,10 +8,17 @@ const HELPER_NAMES = [...KIT_NAMES, 'wrapText', 'images', 'module', 'exports', '
 function prepare(script) {
     return script.replace(/^\s*export\s+default\s+/gm, '').replace(/^(\s*)export\s+(?=(const|let|var|function|async|class)\b)/gm, '$1');
 }
-const HEAD = `"use strict";\nreturn (function () {\n`;
+const HEAD = `"use strict";\nreturn (function () {\nlet ctx = null, t = 0;\n`;
 function compile(script) {
-    const body = `${HEAD}${prepare(script)}\n;return { video: typeof video !== "undefined" ? video : (module.exports && module.exports.video), draw: typeof draw === "function" ? draw : (module.exports && module.exports.draw), assets: typeof assets !== "undefined" ? assets : (module.exports && module.exports.assets), audio: typeof audio !== "undefined" ? audio : (module.exports && module.exports.audio) };\n})();`;
-    return new Function(...HELPER_NAMES, body);
+    const body = `${HEAD}${prepare(script)}\n;return { video: typeof video !== "undefined" ? video : (module.exports && module.exports.video), draw: typeof draw === "function" ? draw : (module.exports && module.exports.draw), assets: typeof assets !== "undefined" ? assets : (module.exports && module.exports.assets), audio: typeof audio !== "undefined" ? audio : (module.exports && module.exports.audio), use: function (c, s) { ctx = c; t = s; } };\n})();`;
+    try {
+        return new Function(...HELPER_NAMES, body);
+    }
+    catch (e) {
+        if (!/already been declared/.test(String(e?.message)))
+            throw e;
+        return new Function(...HELPER_NAMES, body.replace(/(^|[;{}(]\s*|\n\s*)(?:const|let)(\s+(?:[\w$]+|\{[^}\n]*\}|\[[^\]\n]*\])\s*[=,;])/g, '$1var$2'));
+    }
 }
 let lineOffset = 4;
 function probeOffset() {
@@ -77,7 +84,7 @@ async function pickVideo(w, h, fps, bitrate) {
         catch {
         }
     }
-    throw new Error(`This ${PC} has no H.264 or VP9 video encoder available.`);
+    throw new Error(`This ${/Mac/.test(navigator.userAgent) ? 'Mac' : 'PC'} has no H.264 or VP9 video encoder available.`);
 }
 async function narrate(spec, job, duration, warnings) {
     const a = spec.audio;
@@ -166,7 +173,7 @@ async function encodePcm(L, R) {
         }
     }
     if (!pick)
-        return { track: null, warning: `This ${PC} has no audio encoder, so the video has no sound.` };
+        return { track: null, warning: `This ${/Mac/.test(navigator.userAgent) ? 'Mac' : 'PC'} has no audio encoder, so the video has no sound.` };
     const samples = [];
     let desc = null;
     let err = null;
@@ -202,112 +209,6 @@ async function encodePcm(L, R) {
         return { track: null, warning: `The audio could not be encoded: ${message(err)}` };
     const config = desc ?? (pick.codec === 'aac' ? new Uint8Array([0x11, 0x90]) : new Uint8Array(0));
     return { track: { codec: pick.codec, rate, channels: 2, bitrate: Number(pick.config.bitrate ?? 128000), config, samples, preSkip: pick.codec === 'opus' ? 312 : 0 } };
-}
-const area = (b) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
-const meet = (a, b) => area([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
-const short = (s) => (s.length > 40 ? `${s.slice(0, 38)}…` : s);
-class LayoutCheck {
-    W;
-    H;
-    rec = null;
-    orig = CanvasRenderingContext2D.prototype.fillText;
-    found = new Map();
-    constructor(W, H) {
-        this.W = W;
-        this.H = H;
-        const self = this;
-        const orig = this.orig;
-        CanvasRenderingContext2D.prototype.fillText = function (s, x, y, mw) {
-            const rec = self.rec;
-            if (rec && this.canvas.width === self.W && this.canvas.height === self.H) {
-                const label = String(s ?? '').trim();
-                if (label.length >= 2 && this.globalAlpha > 0.15) {
-                    const m = this.measureText(String(s));
-                    const x0 = x - m.actualBoundingBoxLeft;
-                    const x1 = x + m.actualBoundingBoxRight;
-                    const y0 = y - m.actualBoundingBoxAscent;
-                    const y1 = y + m.actualBoundingBoxDescent;
-                    const tf = this.getTransform();
-                    const pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([px, py]) => [tf.a * px + tf.c * py + tf.e, tf.b * px + tf.d * py + tf.f]);
-                    const xs = pts.map((p) => p[0]);
-                    const ys = pts.map((p) => p[1]);
-                    rec.push({ label, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], alpha: this.globalAlpha });
-                }
-            }
-            return mw === undefined ? orig.call(this, s, x, y) : orig.call(this, s, x, y, mw);
-        };
-    }
-    frame(t, paint) {
-        this.rec = [];
-        PROBE.on = true;
-        PROBE.items = [];
-        try {
-            paint();
-        }
-        finally {
-            PROBE.on = false;
-        }
-        const texts = this.rec;
-        this.rec = null;
-        const faces = PROBE.items.filter((f) => f.kind === 'face' && f.alpha > 0.3);
-        const { W, H } = this;
-        const note = (key, text) => {
-            const cur = this.found.get(key);
-            if (cur)
-                cur.n += 1;
-            else
-                this.found.set(key, { n: 1, t, text });
-        };
-        const merged = new Map();
-        for (const r of texts) {
-            const k = `${r.label}|${Math.round(r.box[0] / 8)}|${Math.round(r.box[1] / 8)}`;
-            if (!merged.has(k))
-                merged.set(k, r);
-        }
-        const list = [...merged.values()].filter((r) => r.alpha > 0.3);
-        for (const r of list) {
-            const [x0, y0, x1, y1] = r.box;
-            const visible = x1 > 0 && x0 < W && y1 > 0 && y0 < H;
-            const mx = W * 0.015;
-            const my = H * 0.015;
-            if (visible && (x0 < -mx || x1 > W + mx || y0 < -my || y1 > H + my)) {
-                const edge = x0 < -mx ? 'left' : x1 > W + mx ? 'right' : y0 < -my ? 'top' : 'bottom';
-                note(`edge|${r.label}`, `The text "${short(r.label)}" runs off the ${edge} edge of the frame. Make it smaller, wrap it with maxWidth, or move it inside.`);
-            }
-            for (const f of faces) {
-                const ov = meet(r.box, f.box);
-                if (ov > area(f.box) * 0.18)
-                    note(`face|${r.label}`, `The text "${short(r.label)}" covers ${f.label === 'the character' ? "a character's face" : `${f.label}'s face`}. Move the text or the character so they do not overlap.`);
-            }
-        }
-        for (let i = 0; i < list.length; i++) {
-            for (let j = i + 1; j < list.length; j++) {
-                const a = list[i];
-                const b = list[j];
-                if (a.label === b.label)
-                    continue;
-                const ov = meet(a.box, b.box);
-                if (ov > Math.min(area(a.box), area(b.box)) * 0.3)
-                    note(`pair|${[a.label, b.label].sort().join('|')}`, `The texts "${short(a.label)}" and "${short(b.label)}" are drawn on top of each other. Give them separate places or times.`);
-            }
-        }
-        for (const f of faces) {
-            const fh = f.box[3] - f.box[1];
-            if (fh < H * 0.4 && f.box[1] < -fh * 0.15 && f.box[3] > 0)
-                note(`crop|${f.label}`, `${f.label === 'the character' ? "A character's" : `${f.label}'s`} head is cut off by the top edge. Make the character smaller or lower, or frame a deliberate close-up.`);
-        }
-    }
-    stop() {
-        CanvasRenderingContext2D.prototype.fillText = this.orig;
-        PROBE.on = false;
-    }
-    report() {
-        return [...this.found.values()]
-            .filter((f) => f.n >= 2)
-            .sort((a, b) => a.t - b.t)
-            .slice(0, 4)
-            .map((f) => `At ${f.t.toFixed(1)} s: ${f.text}`);
-    }
 }
 function signature(src, probe) {
     probe.clearRect(0, 0, 16, 16);
@@ -399,6 +300,57 @@ async function runRaw(job) {
     window.lmxv.progress(1);
     return { ok: true, mp4: await blob.arrayBuffer(), thumb: thumb ? await thumb.arrayBuffer() : undefined, width: W, height: H, fps, duration: total / fps, frames: total, codec: pick.codec === 'avc' ? 'H.264' : 'VP9', audio: !!audio.track, warnings, ms: Math.round(performance.now() - started) };
 }
+class Sheet {
+    total;
+    fps;
+    at;
+    g;
+    cols;
+    cw;
+    ch;
+    w;
+    h;
+    constructor(W, H, total, fps) {
+        this.total = total;
+        this.fps = fps;
+        const n = 6;
+        this.at = Array.from({ length: n }, (_, i) => Math.min(total - 1, Math.floor((total * (i + 0.5)) / n)));
+        this.cols = W > H * 0.8 ? 3 : 6;
+        this.cw = Math.floor(1344 / this.cols);
+        this.ch = Math.round((this.cw * H) / W);
+        const rows = Math.ceil(n / this.cols);
+        this.w = 1344;
+        this.h = Math.ceil((rows * (this.ch + 26)) / 32) * 32;
+        const c = document.createElement('canvas');
+        c.width = this.w;
+        c.height = this.h;
+        this.g = c.getContext('2d', { willReadFrequently: true });
+        this.g.fillStyle = '#ffffff';
+        this.g.fillRect(0, 0, this.w, this.h);
+        this.g.imageSmoothingQuality = 'high';
+    }
+    take(i, from) {
+        const k = this.at.indexOf(i);
+        if (k < 0)
+            return;
+        const x = (k % this.cols) * this.cw;
+        const y = Math.floor(k / this.cols) * (this.ch + 26);
+        this.g.drawImage(from, x + 2, y + 24, this.cw - 4, this.ch - 4);
+        this.g.fillStyle = '#000000';
+        this.g.font = '600 18px sans-serif';
+        this.g.fillText(`${(i / this.fps).toFixed(1)} s`, x + 8, y + 18);
+    }
+    done() {
+        const px = this.g.getImageData(0, 0, this.w, this.h).data;
+        const out = new Uint8Array(this.w * this.h * 3);
+        for (let i = 0, o = 0; i < px.length; i += 4, o += 3) {
+            out[o] = px[i];
+            out[o + 1] = px[i + 1];
+            out[o + 2] = px[i + 2];
+        }
+        return { data: out.buffer, w: this.w, h: this.h, at: this.at.map((i) => i / this.fps) };
+    }
+}
 async function run(job) {
     if (job.raw)
         return runRaw(job);
@@ -453,8 +405,6 @@ async function run(job) {
     if (job.sound === false)
         spec.audio = job.voice && job.voice !== 'off' && spec.audio?.voice ? { voice: spec.audio.voice } : undefined;
     duration = await narrate(spec, job, duration, warnings);
-    if (/\bcaptions\s*\(/.test(job.script) && /\btitle\s*\(/.test(job.script))
-        warnings.push('The video has captions and also draws title() text. Captions are the only words on screen unless the user asked for titles: remove the title() calls so the same words do not show twice.');
     const named = KIT_ANIMALS.filter((a) => new RegExp(`\\b${a}s?\\b`, 'i').test(job.script));
     if (named.length && !/\banimal\s*\(/.test(job.script))
         warnings.push(`The script mentions ${named.slice(0, 3).join(', ')} but never calls animal(). Draw animals with animal(ctx, "${named[0]}", x, y, size, { t, pose }), never with character(), and make them big enough to see.`);
@@ -468,21 +418,26 @@ async function run(job) {
     probeCanvas.height = 16;
     const probe = probeCanvas.getContext('2d', { willReadFrequently: true });
     const bg = typeof v.background === 'string' ? v.background : '#000000';
-    const paint = (t) => {
+    const paint = (t, under = bg) => {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
         ctx.filter = 'none';
         ctx.shadowBlur = 0;
         ctx.shadowColor = 'transparent';
-        ctx.fillStyle = bg;
+        freshFrame();
+        ctx.fillStyle = under;
         ctx.fillRect(0, 0, W, H);
         ctx.save();
+        lendTo(ctx, t);
         draw(ctx, t, W, H);
         ctx.restore();
     };
     const total = Math.max(1, Math.round(duration * fps));
+    forgive(where);
+    setLend(typeof spec.use === 'function' ? spec.use : null);
     try {
+        settleTitles((t) => paint(t), duration, W, H);
         for (const k of [0, 0.5, 0.95])
             paint(Math.min(duration, k * duration));
     }
@@ -516,6 +471,16 @@ async function run(job) {
     const lo = new Float32Array(256).fill(255);
     const hi = new Float32Array(256);
     const layout = new LayoutCheck(W, H);
+    const pictures = new PictureCheck();
+    try {
+        for (let k = 0; k < 8; k++) {
+            const t = Math.floor((total * (k + 0.5)) / 8) / fps;
+            pictures.frame(t, canvas, (under) => paint(t, under));
+        }
+    }
+    catch {
+    }
+    const sheet = new Sheet(W, H, total, fps);
     takeNotes();
     for (let i = 0; i < total; i++) {
         if (err)
@@ -541,6 +506,7 @@ async function run(job) {
                 hi[c] = Math.max(hi[c], l);
             }
         }
+        sheet.take(i, canvas);
         const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
         enc.encode(frame, { keyFrame: i % (fps * 2) === 0 });
         frame.close();
@@ -557,7 +523,8 @@ async function run(job) {
     if (pick.codec === 'avc' && !avcC)
         return { ok: false, error: 'The H.264 encoder did not return its configuration.' };
     layout.stop();
-    warnings.push(...layout.report());
+    const onScreen = /\b(?:appFrame|chatApp|webPage|codePanel)\s*\(/.test(job.script);
+    warnings.push(...ownPieces(job.script), ...(onScreen ? [] : pictures.report()), ...layout.report());
     warnings.push(...takeNotes());
     if (sigs.size <= 1 && total > fps)
         warnings.push('The frames sampled across the video all look the same. Check that draw() animates with t.');
@@ -588,6 +555,7 @@ async function run(job) {
         audio: !!audio.track,
         warnings,
         ms: Math.round(performance.now() - started),
+        sheet: sheet.done(),
     };
 }
 async function main() {

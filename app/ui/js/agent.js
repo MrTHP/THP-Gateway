@@ -41,14 +41,14 @@ const openRows = new WeakSet();
 const rowStep = new WeakMap();
 const rowShape = new WeakMap();
 const rowText = new WeakMap();
-const PREP_VERB = { write: 'Writing', edit: 'Editing', read: 'Reading', find: 'Searching', shell: 'Preparing a command', browser: 'Preparing a web step', video: 'Preparing the render', ask: 'Writing a question' };
+const PREP_VERB = { write: 'Writing', edit: 'Editing', read: 'Reading', find: 'Searching', shell: 'Preparing a command', browser: 'Preparing a web step', video: 'Preparing the render', brief: 'Planning the film', ask: 'Writing a question' };
 function prepTitle(s) {
     const file = fileOf(liveArgs((s.live ?? '').slice(0, 2000)).path?.trim());
     const verb = PREP_VERB[s.name ?? ''] ?? (s.name ? `Preparing ${s.label ?? s.name}` : 'Preparing an action');
     const what = file && (s.name === 'write' || s.name === 'edit' || s.name === 'read') ? ` ${file}` : s.name === 'write' || s.name === 'edit' ? ' a file' : '';
     return `${verb}${what}…${s.chars ? ` ${Math.round(s.chars / 4)} tokens` : ''}`;
 }
-const titleOf = (s) => (s.status === 'prep' ? prepTitle(s) : summary(s));
+const titleOf = (s) => (s.status === 'prep' ? prepTitle(s) : s.status === 'question' ? 'Question' : summary(s));
 const contentOf = (s) => (s.status === 'prep' ? liveCode(s.live ?? '').text : s.status === 'ask' ? s.preview ?? '' : s.detail ?? '');
 const shapeOf = (s) => [s.status, s.kind, s.name, s.path ?? '', s.thumb ?? '', s.added ?? 0, s.removed ?? 0, s.ms ?? '', s.question ?? '', s.status === 'prep' ? '' : contentOf(s).length].join('|');
 export function patchToolRow(row, s) {
@@ -84,7 +84,7 @@ export function toolRow(s, on) {
     const content = contentOf(s);
     let row = null;
     const body = h('div', { class: 'tool-body' }, content ? (s.status === 'prep' ? codePre(liveCode(s.live ?? '').lines, 'tool-pre live') : detailEl(s, content)) : s.status === 'denied' ? h('div', { class: 'tool-note' }, 'You declined this action.') : h('div', { class: 'tool-note' }, s.status === 'done' ? 'No output.' : 'Working…'), h('div', { class: 'tool-foot' }, content || s.status === 'prep' ? copyButton(() => (row ? rowText.get(row) ?? content : content)) : null, s.path && /\.html?$/i.test(s.path) && on.preview ? h('button', { class: 'copy-btn', type: 'button', onclick: () => on.preview(s.path) }, icon('globe', 14), h('span', null, 'Preview')) : null, s.path ? h('button', { class: 'copy-btn', type: 'button', onclick: () => on.showItem(s.path) }, icon('folder', 14), h('span', null, 'Show in folder')) : null, s.kind === 'web' ? h('button', { class: 'copy-btn', type: 'button', onclick: () => on.showBrowser() }, icon('globe', 14), h('span', null, 'Show browser')) : null));
-    const open = openRows.has(s) || s.status === 'ask' || s.status === 'question' || (s.status === 'error' && !!s.detail);
+    const open = openRows.has(s) && s.status !== 'question' || s.status === 'ask' || (s.status === 'error' && !!s.detail);
     const el = h('div', { class: `tool-row k-${s.kind ?? 'other'} s-${s.status ?? 'pending'} ${open ? 'open' : ''}` }, head, videoCard(s, on), body);
     row = el;
     rowStep.set(el, s);
@@ -163,11 +163,16 @@ export function groupTitle(ss) {
     const web = ss.filter((s) => s.kind === 'web');
     if (web.length) {
         const searches = web.filter((s) => actionOf(s) === 'search').map((s) => s.args?.query ?? s.args?.text ?? '');
-        const hosts = [...new Set(web.filter((s) => ['open', 'newtab'].includes(actionOf(s))).map((s) => hostOf(s.args?.url)).filter(Boolean))];
+        const opens = web.filter((s) => ['open', 'newtab'].includes(actionOf(s)) && s.status !== 'error' && s.status !== 'denied').map((s) => s.args?.url ?? '');
+        const isPage = (u) => !/^https?:/i.test(u) && /\.html?$/i.test(u);
+        const pages = [...new Set(opens.filter(isPage).map(fileOf))].filter(Boolean);
+        const hosts = [...new Set(opens.filter((u) => !isPage(u)).map((u) => hostOf(u)).filter(Boolean))];
         if (searches.length)
             parts.push(`searched the web for “${searches[0]}”${searches.length > 1 ? ` and ${searches.length - 1} more` : ''}`);
         if (hosts.length)
             parts.push(`opened ${hosts[0]}${hosts.length > 1 ? ` and ${hosts.length - 1} more site${hosts.length > 2 ? 's' : ''}` : ''} in browser`);
+        if (pages.length)
+            parts.push(`opened ${pages.length === 1 ? pages[0] : `${pages.length} pages`} in browser`);
         if (!parts.length)
             parts.push('used the browser');
     }

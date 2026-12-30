@@ -1,6 +1,8 @@
 import { on } from './api.js';
 import { fmt, h, icon } from './dom.js';
-let items = [];
+import { plainName } from './facts.js';
+let all = [];
+export const items = () => all;
 let folder = '';
 const subs = new Set();
 export function notifyDownloads() {
@@ -12,11 +14,11 @@ export async function initDownloads() {
             return;
         const s = { ...m };
         delete s.type;
-        const i = items.findIndex((x) => x.model === s.model && x.variant === s.variant);
+        const i = all.findIndex((x) => x.model === s.model && x.variant === s.variant);
         if (i >= 0)
-            items[i] = s;
+            all[i] = s;
         else
-            items.push(s);
+            all.push(s);
         notifyDownloads();
         if (s.status === 'done')
             void window.lmx.send({ type: 'hello' });
@@ -26,7 +28,7 @@ export async function initDownloads() {
 export async function refresh() {
     const r = await window.lmx.downloads();
     if (r) {
-        items = r.items;
+        all = r.items;
         folder = r.dir;
     }
     notifyDownloads();
@@ -39,14 +41,35 @@ export function forModel(model, prefer) {
 }
 export const running = (s) => !!s && ['downloading', 'checking', 'verifying', 'preparing'].includes(s.status);
 export function variantsOf(model) {
-    return items.filter((x) => x.model === model && !x.drafter);
+    return all.filter((x) => x.model === model && !x.drafter);
 }
-export const hasQwen4 = () => items.some((x) => /^qwen4/i.test(x.model) && !x.drafter && x.status === 'done');
+export function ownModels() {
+    const out = new Map();
+    for (const x of all) {
+        const i = x.info;
+        if (!i || i.media || x.status !== 'done')
+            continue;
+        const had = out.get(x.model);
+        if (had)
+            continue;
+        out.set(x.model, {
+            id: x.model, name: i.name, short: x.own ? i.short : plainName(i.name), runs: i.runs, arch: i.arch, tools: true, moe: i.moe, thinks: i.thinks, vision: !!i.sees, own: true, maker: i.maker, released: '', context: '', blurb: '', aa_index: null, available_in: '', fits: true, best: false, fastest: false,
+            context_max: Math.max(4096, i.context_max), context_max_model: Math.max(4096, i.context), plan: { pack: x.variant },
+        });
+    }
+    return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+export const nameFor = (id) => all.find((x) => x.model === id && x.info)?.info?.name ?? null;
+export const hasQwen4 = () => all.some((x) => /^qwen4/i.test(x.model) && !x.drafter && x.status === 'done');
 export function onDownloads(cb) {
     subs.add(cb);
 }
 export function turboOf(model) {
-    return items.find((x) => x.model === model && x.drafter) ?? null;
+    return all.find((x) => x.model === model && x.drafter && !x.eyes) ?? null;
+}
+export function eyesOf(model) {
+    const home = model.replace(/-uncensored$/, '');
+    return all.find((x) => x.model === home && x.eyes) ?? null;
 }
 export function modelsFolder() {
     return folder;
@@ -113,7 +136,7 @@ export function downloadPanel(model, opts = {}) {
     let confirmRemove = false;
     let confirmTimer;
     const render = () => {
-        const s = opts.variant ? items.find((x) => x.model === model && x.variant === opts.variant) ?? null : forModel(model, opts.prefer);
+        const s = opts.variant ? all.find((x) => x.model === model && x.variant === opts.variant) ?? null : forModel(model, opts.prefer);
         if (!s) {
             el.replaceChildren(h('div', { class: 'dl-line muted' }, 'This model is not available for download yet.'));
             return;

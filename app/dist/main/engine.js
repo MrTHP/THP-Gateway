@@ -106,7 +106,7 @@ class EngineProcess extends node_events_1.EventEmitter {
         const runner = this.plain ? null : userSystemd();
         let child;
         if (runner) {
-            const unit = `localmaxxer-engine-${process.pid}-${Date.now()}`;
+            const unit = `thp-gateway-engine-${process.pid}-${Date.now()}`;
             const pass = Object.entries(env)
                 .filter((e) => typeof e[1] === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(e[0]) && !/[\n\0]/.test(e[1]))
                 .map(([k, v]) => `--setenv=${k}=${v}`);

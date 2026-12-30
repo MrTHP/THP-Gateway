@@ -2,11 +2,12 @@ import { request } from './api.js';
 import { clear, fmt, h, icon, logo, sleep, PC } from './dom.js';
 import { downloadPanel, variantsOf } from './downloads.js';
 import { setupPin } from './lock.js';
-import { IMAGE_VARIANTS, imageSize, startImageDownload } from './images.js';
+import { imageKind, imageSize, startImageDownload } from './images.js';
 import { setThemePref, effectiveTheme } from './theme.js';
-import { demoHw, demoPlan, myTier, tiers, wontFit } from './tiers.js';
+import { bitsOf, demoHw, demoPlan, fromDrive, myTier, tiers } from './tiers.js';
+import { NOBODY, meFace, nameInput, nameNote } from './me.js';
 import * as store from './store.js';
-const STEPS = ['welcome', 'scan', 'pc', 'theme', 'models', 'lock', ...(PC === 'Mac' ? ['access'] : []), 'ready'];
+const STEPS = ['welcome', 'name', 'scan', 'pc', 'theme', 'models', 'lock', ...(PC === 'Mac' ? ['access'] : []), 'ready'];
 export function runOnboarding(root, startAt, onDone) {
     let hw = null;
     let bench = null;
@@ -25,10 +26,16 @@ export function runOnboarding(root, startAt, onDone) {
         body.classList.remove('enter');
         void body.offsetWidth;
         body.classList.add('enter');
-        ({ welcome, scan, pc, theme, models, lock, access, ready })[step]();
+        ({ welcome, name, scan, pc, theme, models, lock, access, ready })[step]();
     };
     function welcome() {
-        body.append(h('div', { class: 'hero' }, h('div', { class: 'hero-logo' }, logo(64)), h('h1', { class: 'hero-title' }, 'Welcome to THP Gateway'), h('p', { class: 'lead' }, mac ? 'Your private, uncensored AI portal on the Mac you already have. THP Gateway runs abliterated models fully offline — no filters, no accounts, no cloud — and adapts to your chip and memory.' : 'Your private, uncensored AI portal on the PC you already have. THP Gateway runs abliterated Qwen4, DeepSeek and LFM models fully offline — no filters, no accounts, no cloud — tuned for an 8GB graphics card and 16GB of RAM, and adapts to yours.'), h('div', { class: 'feature-row' }, feature('gpu', mac ? 'Built for Apple Silicon' : 'Built for 8GB GPUs', mac ? 'Smart loading runs large abliterated models on everyday hardware.' : 'Smart loading runs large abliterated models on an 8GB graphics card.'), feature('gauge', 'Uncensored by default', 'Abliterated Qwen4, DeepSeek and LFM models, with no filters or refusals.'), feature('layers', 'Private & offline', `Models run on your ${PC}, and your chats stay there.`)), h('div', { class: 'actions' }, h('button', { class: 'btn btn-primary btn-lg', onclick: () => show('scan') }, 'Scan my hardware', icon('arrowRight', 18)))));
+        body.append(h('div', { class: 'hero' }, h('div', { class: 'hero-logo' }, logo(64)), h('h1', { class: 'hero-title' }, 'Welcome to THP Gateway'), h('p', { class: 'lead' }, mac ? 'Your private, uncensored AI portal on the Mac you already have. THP Gateway runs abliterated models fully offline — no filters, no accounts, no cloud — and adapts to your chip and memory.' : 'Your private, uncensored AI portal on the PC you already have. THP Gateway runs abliterated Qwen4, DeepSeek and LFM models fully offline — no filters, no accounts, no cloud — tuned for an 8GB graphics card and 16GB of RAM, and adapts to yours.'), h('div', { class: 'feature-row' }, feature('gpu', mac ? 'Built for Apple Silicon' : 'Built for 8GB GPUs', mac ? 'Smart loading runs large abliterated models on everyday hardware.' : 'Smart loading runs large abliterated models on an 8GB graphics card.'), feature('gauge', 'Uncensored by default', 'Abliterated Qwen4, DeepSeek and LFM models, with no filters or refusals.'), feature('layers', 'Private & offline', `Models run on your ${PC}, and your chats stay there.`)), h('div', { class: 'actions' }, h('button', { class: 'btn btn-primary btn-lg', onclick: () => show('name') }, 'Get started', icon('arrowRight', 18)))));
+    }
+    function name() {
+        const go = () => show('scan');
+        const input = nameInput(go);
+        body.append(h('div', { class: 'panel-head me-ask' }, meFace(72), h('h2', null, 'Choose a display name'), input, h('p', { class: 'sub me-default' }, h('span', { class: 'me-info', role: 'img', 'data-tip': nameNote, 'aria-label': nameNote }, icon('info', 16)), `Default will say “${NOBODY}” if not selected`)), h('div', { class: 'actions' }, h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => show('welcome') }, 'Back'), h('button', { class: 'btn btn-primary', type: 'button', onclick: go }, 'Continue', icon('arrowRight', 16))));
+        input.focus();
     }
     const mac = window.lmx.platform === 'darwin';
     const afterLock = mac ? 'access' : 'ready';
@@ -88,12 +95,16 @@ export function runOnboarding(root, startAt, onDone) {
                 const b = await request({ type: 'bench' }, ['bench_result'], (m) => {
                     if (m.type === 'bench_progress')
                         progress(0.32 + 0.6 * (m.progress ?? 0));
-                });
-                bench = b.bench;
-                plan = demoPlan(b.plan);
-                set('rambw', `${fmt(bench.ram.read_gbs, 1)} GB/s`);
+                }, 45_000).catch(() => null);
+                bench = b?.bench ?? null;
+                if (b)
+                    plan = demoPlan(b.plan);
+                if (bench)
+                    set('rambw', `${fmt(bench.ram.read_gbs, 1)} GB/s`);
+                else
+                    set('rambw', 'Skipped', false);
                 await sleep(140);
-                if (bench.gpu) {
+                if (bench?.gpu) {
                     set('vrambw', `${fmt(bench.gpu.vram_bw_gbs)} GB/s`);
                     await sleep(140);
                     set('pcie', `${fmt(bench.gpu.h2d_gbs, 1)} GB/s`);
@@ -145,7 +156,7 @@ export function runOnboarding(root, startAt, onDone) {
                 [mac ? 'Measured speed' : 'Measured VRAM', bench?.gpu ? `${fmt(bench.gpu.vram_bw_gbs)} GB/s` : '—'],
                 [mac ? 'Copy speed' : 'PCIe upload', bench?.gpu ? `${fmt(bench.gpu.h2d_gbs, 1)} GB/s` : '—'],
             ])
-            : hwCard('gpu', 'Graphics', 'None detected', [['Mode', 'CPU only']])), h('div', { class: 'card how' }, h('div', { class: 'how-title' }, icon('spark', 16), 'How THP Gateway will use it'), h('ul', null, g ? h('li', null, h('b', null, 'GPU: '), `${g.backend} · ${gpuKernelName(g.kernel_path)}`) : h('li', null, h('b', null, 'GPU: '), 'not used'), h('li', null, h('b', null, 'CPU: '), `${kernelName(hw.cpu.kernel_path)} expert kernels on ${hw.cpu.perf_cores} performance cores`), g ? h('li', null, h('b', null, mac ? 'Graphics memory: ' : 'VRAM: '), `always-on layers + a cache of the most-used experts, re-shaped for each conversation`) : null, h('li', null, h('b', null, 'RAM: '), `the rest of the experts, computed in place by your CPU`))), ...(plan.warnings.length
+            : hwCard('gpu', 'Graphics', 'None detected', [['Mode', 'CPU only']])), h('div', { class: 'card how' }, h('div', { class: 'how-title' }, icon('gauge', 16), 'How THP Gateway will use it'), h('ul', null, g ? h('li', null, h('b', null, 'GPU: '), `${g.backend} · ${gpuKernelName(g.kernel_path)}`) : h('li', null, h('b', null, 'GPU: '), 'not used'), h('li', null, h('b', null, 'CPU: '), `${kernelName(hw.cpu.kernel_path)} expert kernels on ${hw.cpu.perf_cores} performance cores`), g ? h('li', null, h('b', null, mac ? 'Graphics memory: ' : 'VRAM: '), `always-on layers + a cache of the most-used experts, re-shaped for each conversation`) : null, h('li', null, h('b', null, 'RAM: '), `the rest of the experts, computed in place by your CPU`))), ...(plan.warnings.length
             ? [h('div', { class: 'tips' }, ...plan.warnings.map((w) => h('div', { class: `tip tip-${w.level}` }, icon(w.level === 'warn' ? 'alert' : 'info', 16), h('div', null, h('div', { class: 'tip-title' }, w.title), h('div', { class: 'tip-text' }, w.text)))))]
             : []), h('div', { class: 'actions' }, h('button', { class: 'btn btn-ghost', onclick: () => show('scan') }, icon('refresh', 16), 'Re-scan'), h('button', { class: 'btn btn-primary', onclick: () => show('theme') }, 'Continue', icon('arrowRight', 16))));
     }
@@ -175,7 +186,7 @@ export function runOnboarding(root, startAt, onDone) {
             const m = plan.models.find((x) => x.id === id);
             const v = variantsOf(id).find((x) => x.variant === vid);
             const pv = m?.variants?.find((x) => x.id === vid);
-            return { name: m?.name ?? id, ver: v?.label ?? pv?.label ?? '', gb: v ? v.total / 1e9 : pv?.download_gb ?? 0 };
+            return { name: m?.name ?? id, ver: bitsOf(vid) ? `${bitsOf(vid)}-bit` : '', gb: v ? v.total / 1e9 : pv?.download_gb ?? 0 };
         };
         let pick = null;
         const saved = store.load('model', null);
@@ -185,35 +196,30 @@ export function runOnboarding(root, startAt, onDone) {
             pick = t.picks.find(([id]) => id === saved) ?? t.picks[0] ?? null;
         }
         const list = h('div', { class: 'onb-tiers' });
-        const vram = primaryGpu(hw)?.vram_gb ?? 0;
         let imgPick = null;
         const imageRow = (v) => {
-            const info = IMAGE_VARIANTS[v];
-            const ok = vram + 0.5 >= info.vram;
+            const info = imageKind(v);
             const on = imgPick === v;
-            return h('button', { class: `onb-pick onb-img ${on ? 'on' : ''}`, type: 'button', disabled: !ok, onclick: () => { imgPick = on ? null : v; render(); } }, h('span', { class: 'onb-pick-main' }, h('span', { class: 'onb-pick-name' }, 'Qwen-Image-2.1 Turbo', h('span', { class: 'tier-ver' }, `Image generation · ${info.bits}`)), h('span', { class: 'onb-pick-sub' }, ok ? `Optional · ${fmt(imageSize(v) / 1e9, 1)} GB download · makes pictures from your words` : `Won't fit this ${PC}: needs ${info.vram} GB of graphics memory`)), h('span', { class: `onb-box ${on ? 'on' : ''}` }, on ? icon('check', 13) : null));
+            return h('button', { class: `onb-pick onb-img ${on ? 'on' : ''}`, type: 'button', onclick: () => { imgPick = on ? null : v; render(); } }, h('span', { class: 'onb-pick-main' }, h('span', { class: 'onb-pick-name' }, info.name, h('span', { class: 'tier-ver' }, info.bits)), h('span', { class: 'onb-pick-sub' }, `Optional · ${fmt(imageSize(v) / 1e9, 1)} GB download · makes pictures from your words`)), h('span', { class: `onb-box ${on ? 'on' : ''}` }, on ? icon('check', 13) : null));
         };
         const render = () => {
             list.replaceChildren(...tiers().map((t) => {
                 return h('div', { class: `onb-tier ${t.ram === mine ? 'mine' : ''}` }, h('div', { class: 'onb-tier-head' }, t.title, t.ram === mine ? h('span', { class: 'badge accent' }, `This ${PC}`) : null), ...t.picks.filter(([, vid]) => vid).map(([id, vid]) => {
                     const l = label(id, vid);
-                    const no = variantsOf(id).find((x) => x.variant === vid)?.status === 'done' ? null : wontFit(id, vid, { ram, vram });
-                    const ok = !no;
                     const on = !!pick && pick[0] === id && pick[1] === vid;
                     return h('button', {
                         class: `onb-pick ${on ? 'on' : ''}`,
                         type: 'button',
-                        disabled: !ok,
                         onclick: () => {
                             pick = [id, vid];
                             render();
                         },
-                    }, h('span', { class: 'onb-pick-main' }, h('span', { class: 'onb-pick-name' }, l.name, h('span', { class: 'tier-ver' }, l.ver)), h('span', { class: 'onb-pick-sub' }, no ?? `${fmt(l.gb, 1)} GB download`)), on ? h('span', { class: 'om-check' }, icon('check', 15)) : null);
+                    }, h('span', { class: 'onb-pick-main' }, h('span', { class: 'onb-pick-name' }, l.name, h('span', { class: 'tier-ver' }, l.ver)), h('span', { class: 'onb-pick-sub' }, `${fmt(l.gb, 1)} GB download${fromDrive(id, vid, ram) ? ' · partly from the SSD, slower' : ''}`)), on ? h('span', { class: 'om-check' }, icon('check', 15)) : null);
                 }), imageRow(t.image));
             }));
         };
         render();
-        requestAnimationFrame(() => list.querySelector('.onb-tier.mine')?.scrollIntoView({ block: 'center' }));
+        requestAnimationFrame(() => list.querySelector('.onb-tier.mine')?.scrollIntoView({ block: 'start' }));
         body.append(h('div', { class: 'panel-head' }, h('h2', null, 'Choose a model'), h('p', { class: 'sub' }, `We picked the best fit for ${fmt(ram)} GB of RAM. You can add or switch models any time in Settings.`)), list, h('div', { class: 'actions' }, h('button', { class: 'btn btn-ghost', onclick: () => show('theme') }, 'Back'), h('button', { class: 'btn btn-primary', onclick: () => {
                 if (pick) {
                     modelId = pick[0];
@@ -228,8 +234,8 @@ export function runOnboarding(root, startAt, onDone) {
     }
     function lock() {
         const on = store.vaultOn();
-        const status = h('div', { class: 'lock-status' }, on ? `App lock is on. Your chats and jobs are encrypted on this ${PC}.` : '');
-        body.append(h('div', { class: 'panel-head' }, h('div', { class: 'lock-hero' }, icon('lock', 28)), h('h2', null, 'Lock it with a PIN'), h('p', { class: 'sub' }, `Optional. With a PIN, your chats and jobs are encrypted on this ${PC} (AES-256), and THP Gateway asks for the PIN when it starts. Three wrong PINs erase everything.`)), h('div', { class: 'card lock-points' }, h('div', null, icon('shield', 16), 'Encrypted chats and jobs, decrypted only in memory'), h('div', null, icon('lock', 16), 'Lock instantly from the sidebar'), h('div', null, icon('alert', 16), 'Panic button in Settings erases everything')), status, h('div', { class: 'actions' }, h('button', { class: 'btn btn-ghost', onclick: () => show(afterLock) }, on ? 'Continue' : 'Skip for now'), on ? null : h('button', { class: 'btn btn-primary', onclick: async () => {
+        const status = h('div', { class: 'lock-status' }, on ? `App lock is on. Your chats and bots are encrypted on this ${PC}.` : '');
+        body.append(h('div', { class: 'panel-head' }, h('div', { class: 'lock-hero' }, icon('lock', 28)), h('h2', null, 'Lock it with a PIN'), h('p', { class: 'sub' }, `Optional. With a PIN, your chats and bots are encrypted on this ${PC} (AES-256), and THP Gateway asks for the PIN when it starts. Three wrong PINs erase everything.`)), h('div', { class: 'card lock-points' }, h('div', null, icon('shield', 16), 'Encrypted chats and bots, decrypted only in memory'), h('div', null, icon('lock', 16), 'Lock instantly from the sidebar'), h('div', null, icon('alert', 16), 'Panic button in Settings erases everything')), status, h('div', { class: 'actions' }, h('button', { class: 'btn btn-ghost', onclick: () => show(afterLock) }, on ? 'Continue' : 'Skip for now'), on ? null : h('button', { class: 'btn btn-primary', onclick: async () => {
                 const ok = await setupPin(async (pin) => {
                     const data = store.secureData();
                     const done = await window.lmx.lockEnable(pin, data, store.plainSnapshot());

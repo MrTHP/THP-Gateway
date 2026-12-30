@@ -1,23 +1,39 @@
 import { newId, on, request, send } from './api.js';
-import { tiers as sharedTiers, myTier, withBits, wontFit } from './tiers.js';
+import { getLang, setLang } from './i18n.js';
+import { bitsOf, fromDrive, hubId, inTurbo, tiers as sharedTiers, myTier, withBits } from './tiers.js';
+import { makerMark } from './maker.js';
 import { drop as dropFiles, fileChip, forModel, fromDataUrl, ingest, missing as filesMissing, prefetch } from './files.js';
 import { agentHistory, fileOf, patchToolGroup, patchToolRow, summary as stepSummary, toolGroup, toolRow } from './agent.js';
-import { clear, fmt, h, icon, logo, pcMark, fitRow, PC, KEY } from './dom.js';
+import { clear, fmt, h, icon, logo, pcMark, turboMark, fitRow, PC, KEY } from './dom.js';
 import { emptyCard, pixelText } from './empty.js';
-import { running, chooseFolder, downloadPanel, modelsFolder, variantsOf, watch, hasQwen4, onDownloads } from './downloads.js';
+import { running, eyesOf, chooseFolder, downloadPanel, items, modelsFolder, onDownloads, ownModels, refresh as refreshDownloads, variantsOf, watch, hasQwen4 } from './downloads.js';
+import { kindTag, kindsCard } from './brain.js';
+import { createExplore, faceOf, sharedTag, sized, ssdTag } from './explore.js';
+import { askRoom } from './room.js';
 import { VIDEO_VOICES, voiceControl, voiceReady, voiceSettings } from './voices.js';
-import { copyButton, renderMarkdown, linkify } from './markdown.js';
+import { copyButton, renderMarkdown, linkify, onPage } from './markdown.js';
 import { endStream, streamMarkdown } from './stream.js';
+import { settle } from './parts.js';
+import { moved, planPart, splitPlan } from './plan.js';
 import { primaryGpu } from './onboarding.js';
-import { VIDEO_FORMATS, describe, jobPage, newJob, nextRun, whenText } from './jobs.js';
+import { VIDEO_FORMATS, describe, nextRun, videoWish } from './jobs.js';
+import { botNote, newBot, newCycle, questionIn, ruler, upgrade } from './bots.js';
+import { createMaxxBot } from './maxxbot.js';
+import { botAvatar } from './botface.js';
+import { chosenClip, clipDone, clipKind, CLIP_HOMES, clipHome, clipParts, clipReady, clipSize, clipVariants, createClipView, engineSeg, setClipVariant, startClipDownload } from './clips.js';
+import { sizeWord, faceName, factRow, factsOf } from './facts.js';
+import { playBotIntro } from './botintro.js';
+import { overButtons } from './cover.js';
 import { askPin, confirmPanic, lockOrSetup, setupPin } from './lock.js';
+import { createCrew } from './crew.js';
 import { createPanel } from './panel.js';
-import { IMAGE_VARIANTS, SIZES, chosenImage, createImageView, imageDone, imageParts, imageReady, imageSize, mergePrompt, modelIdOf, modelNameOf, setImageVariant, startImageDownload, threadOf } from './images.js';
+import { SIZES, chosenImage, createImageView, IMAGE_HOMES, imageDone, imageHome, imageKind, imageName, imageParts, imageVariants, imageReady, imageSize, mergePrompt, setImageVariant, startImageDownload, threadOf } from './images.js';
+import { createImport, pickModel } from './importer.js';
 import { iconPop } from './popover.js';
 import { Recorder, microphones, transcribe } from './voice.js';
+import { createMe, nameRow, onName, withName } from './me.js';
 import { openPalette } from './palette.js';
 import { notify, setNotesRight } from './notes.js';
-import { getLang, setLang } from './i18n.js';
 import { select } from './select.js';
 import { setThemePref, themePref } from './theme.js';
 import * as store from './store.js';
@@ -27,7 +43,9 @@ const endSteps = (steps) => steps.filter((s) => s.status !== 'prep').map((s) => 
 const reopened = (m) => {
     if (!m.live)
         return m;
-    const { live: _, ...rest } = m;
+    const { live: _, muse: _m, ...rest } = m;
+    if (rest.plan?.asking)
+        delete rest.plan;
     return { ...rest, cancelled: true, ...(m.reasoning ? { thinkMs: m.thinkMs ?? 0 } : {}), ...(m.steps ? { steps: endSteps(m.steps) } : {}) };
 };
 const VIDEO_LENGTHS = [
@@ -118,12 +136,13 @@ export function runMain(root, ctx, onRescan) {
     // stored after an explicit opt-in in the permissions menu (new key name so
     // the old silent bypass default does not carry over).
     let permMode = store.load('permMode2', 'ask');
-    const RESEARCH = { quick: { lookups: 4, secs: 90 }, balanced: { lookups: 8, secs: 240 }, deep: { lookups: 16, secs: 600 } };
+    const RESEARCH = { none: { lookups: 0, secs: 0 }, quick: { lookups: 4, secs: 0 }, balanced: { lookups: 8, secs: 0 }, deep: { lookups: 16, secs: 0 } };
     const THINK = { short: 1000, medium: 3000, long: 12000, none: 0 };
-    const research = () => { const v = store.load('researchLimit', 'balanced'); return v in RESEARCH ? v : 'balanced'; };
+    const research = () => { const v = store.load('researchLimit', 'none'); return v in RESEARCH ? v : 'none'; };
     const thinkLimit = () => { const v = store.load('thinkLimit', 'medium'); return v in THINK ? v : 'medium'; };
     let draftFolder = store.load('lastFolder', null);
     const folderOf = () => current?.folder ?? (current && current.messages.length ? agentCfg?.workspace ?? null : draftFolder);
+    onPage((html) => { panel.show('browser'); void window.lmx.browserNav('page', html); });
     async function pickFolder() {
         const p = await window.lmx.chooseWorkspace();
         if (!p)
@@ -138,22 +157,88 @@ export function runMain(root, ctx, onRescan) {
         return p;
     }
     let agentCfg = null;
+    const browsers = new Map();
+    let browserFor = '';
+    function syncBrowser() {
+        const owner = current?.jobId ?? '';
+        if (owner === browserFor)
+            return;
+        browserFor = owner;
+        void window.lmx.browserView(owner);
+        panel.browser(browsers.get(owner) ?? { tabs: [], active: -1, busy: null });
+    }
     let maxSpeed = true;
     void window.lmx.perf().then((p) => {
         maxSpeed = p?.maxSpeed !== false;
     });
+    let speedWait;
+    const setSpeed = async () => {
+        window.clearInterval(speedWait);
+        const busy = () => answering() || !!imageRun || !!clipRun || loading;
+        const later = busy();
+        const p = await window.lmx.perf({ maxSpeed: !maxSpeed, later });
+        maxSpeed = !!p?.maxSpeed;
+        if (later) {
+            speedWait = window.setInterval(() => {
+                if (busy())
+                    return;
+                window.clearInterval(speedWait);
+                void window.lmx.perf({ maxSpeed });
+            }, 400);
+        }
+        toast(`Maximum speed ${maxSpeed ? 'on' : 'off'}. ${later ? 'It starts when the current work is done.' : 'The engine restarted.'}`);
+        renderModels();
+    };
     void window.lmx.agentSettings().then((s) => {
         agentCfg = s;
         renderControls();
     });
     const tasks = new Map();
     let view = 'chat';
-    let jobs = store.load('jobs', []);
+    let jobs = store.load('jobs', []).map(upgrade);
+    let cycles = store.load('cycles', []);
+    let botRun = null;
+    let asking = [];
+    let cycleRun = null;
+    let before = new Set();
+    const pause = { since: 0, from: 0, read: 0, total: 0, again: false };
+    const crew = createCrew(() => ({ active, botRun, cycleRun, pause: { ...pause } }), (s) => {
+        ({ active, botRun, cycleRun } = s);
+        Object.assign(pause, s.pause);
+    }, () => ({ active: null, botRun: null, cycleRun: null, pause: { since: 0, from: 0, read: 0, total: 0, again: false } }), (s) => !!(s.active || s.botRun || s.cycleRun), () => {
+        if (face())
+            renderAll();
+    });
+    const answering = () => !!crew.find((s) => !!s.active);
+    const busyBot = (id) => !!crew.find((s) => s.botRun?.bot.id === id) || imageRun?.jobId === id;
+    function face() {
+        if (crew.aside() || crew.held())
+            return false;
+        const chat = active?.chat ?? botRun?.chat;
+        if (current && chat !== current) {
+            const x = crew.find((s) => (s.active?.chat ?? s.botRun?.chat) === current);
+            if (x) {
+                crew.lead(x);
+                return true;
+            }
+        }
+        if (!(chat ? chat.jobId && chat !== current : cycleRun))
+            return false;
+        crew.free();
+        return true;
+    }
+    let userAt = 0;
+    let liveClean = () => undefined;
     let sideMode = store.load('sideMode', 'chats');
     let videos = store.load('videos', []);
     let images = store.load('images', []);
     let imageRun = null;
     let imageMode = false;
+    let clips = store.load('clips', []);
+    let clipRun = null;
+    let clipMode = false;
+    let clipCurrent = null;
+    let videoEngine = store.load('videoEngine', 'qwen');
     let imageThread = images[0] ? threadOf(images[0]) : null;
     const threadItems = (tid) => (tid ? images.filter((x) => threadOf(x) === tid).sort((a, b) => a.created - b.created) : []);
     let imagesRoot = null;
@@ -176,7 +261,6 @@ export function runMain(root, ctx, onRescan) {
         }
         return u;
     };
-    let currentJob = null;
     const saveJobs = () => store.save('jobs', jobs);
     let loadedId = null;
     let loadedCtx = 0;
@@ -186,17 +270,49 @@ export function runMain(root, ctx, onRescan) {
     let mem = { ram_mb: null, vram_mb: null };
     let gpuOff = null;
     const hello = greeting();
-    const pickedModel = () => ctx.plan.models.find((m) => m.id === ctx.modelId) ?? ctx.plan.models.find((m) => m.best) ?? null;
+    let loadedAll = [];
+    const isOn = (id, v) => loadedAll.some((x) => x.id === id && (!v || !x.variant || x.variant === v));
+    let ownSig = '';
+    const syncOwn = () => {
+        const own = ownModels();
+        const next = own.map((m) => m.id).join();
+        if (next === ownSig)
+            return false;
+        ownSig = next;
+        ctx.plan.models = [...ctx.plan.models.filter((m) => !m.own), ...own];
+        return true;
+    };
+    syncOwn();
+    const isHere = (id) => downloaded.has(id) || variantsOf(id).some((v) => v.status === 'done');
+    const pickedModel = () => {
+        const own = ctx.plan.models.find((m) => m.id === ctx.modelId);
+        const best = ctx.plan.models.find((m) => m.best);
+        if (own && isHere(own.id)) {
+            if (store.load('had', null) !== own.id)
+                store.save('had', own.id);
+            return own;
+        }
+        if (best && isHere(best.id))
+            return best;
+        const begun = (m) => !!m && variantsOf(m.id).some((v) => !v.own && v.status !== 'missing' && v.status !== 'done');
+        const gone = !!own && store.load('had', null) === own.id;
+        const offer = gone ? ctx.plan.models.find((m) => m.runs !== false && !m.own && m.id !== own.id) : own;
+        return ctx.plan.models.find((m) => m.runs !== false && isHere(m.id)) ?? (begun(own) ? own : ctx.plan.models.find(begun)) ?? offer ?? best ?? null;
+    };
+    const botHere = () => (current?.jobId ? jobs.find((b) => b.id === current.jobId) ?? null : null);
     const canVideo = (m) => !!m && /^qwen/i.test(m.id) && m.tools !== false;
-    const videoModel = () => (canVideo(pickedModel()) ? pickedModel() : ctx.plan.models.find((m) => canVideo(m) && downloaded.has(m.id)) ?? ctx.plan.models.find(canVideo) ?? null);
-    const model = () => (isVideoChat() ? videoModel() ?? pickedModel() : pickedModel());
+    const videoModel = () => (canVideo(pickedModel()) ? pickedModel() : ctx.plan.models.find((m) => canVideo(m) && isHere(m.id)) ?? ctx.plan.models.find(canVideo) ?? null);
+    const model = () => {
+        const b = botHere();
+        return (b && !isVideoChat() ? botModel(b) : null) ?? (isVideoChat() ? videoModel() ?? pickedModel() : pickedModel());
+    };
     const short = (m) => m?.short ?? m?.name ?? 'the model';
-    const haveModel = () => !!model() && downloaded.has(model().id);
+    const haveModel = () => !!model() && isHere(model().id);
     const ctxSteps = () => CTX_STEPS.filter((s) => s <= (model()?.context_max_model ?? 32768));
     const ctxMax = () => model()?.context_max ?? 32768;
     const VIDEO_MIN_CTX = 32768;
     const contextLen = () => {
-        const c = Math.min(store.load('context', 32768), ctxMax());
+        const c = Math.min(botHere()?.context ?? store.load('context', 32768), ctxMax());
         return isVideoChat() ? Math.max(c, Math.min(VIDEO_MIN_CTX, ctxMax())) : c;
     };
     if (!store.load('videoDefaults2', false)) {
@@ -240,7 +356,7 @@ export function runMain(root, ctx, onRescan) {
         else if (soundOff && v)
             parts.push(`Sound: off, narration only. No music and no sound effects. Narrator: the ${v.label} voice. Write a narration and put it in audio.voice = { voice: "${v.id}", lines: [[time, "line"], ...] }; show it with captions(ctx, W, H, t, audio.voice). Put nothing else in audio.`);
         else
-            parts.push(!v ? 'Narrator: none. Do not add a voice; tell the story with pictures, on-screen text, music and sound.' : `Narrator: the ${v.label} voice. Write a narration and put it in audio.voice = { voice: "${v.id}", lines: [[time, "line"], ...] }; show it with captions(ctx, W, H, t, audio.voice).`);
+            parts.push(!v ? 'Narrator: none. Do not add a voice; tell the story with pictures, acting, music and sound, and put no text over the picture unless the user asks for it.' : `Narrator: the ${v.label} voice. Write a narration and put it in audio.voice = { voice: "${v.id}", lines: [[time, "line"], ...] }; show it with captions(ctx, W, H, t, audio.voice).`);
         return `Video settings the user picked in the app (follow them unless their message says otherwise): ${parts.join(' ')}`;
     };
     const variantOf = (id) => store.load(`variant.${id}`, null) ?? ctx.plan.models.find((x) => x.id === id)?.plan?.pack ?? null;
@@ -248,21 +364,40 @@ export function runMain(root, ctx, onRescan) {
     const deepTurbo = () => store.load('deepTurbo', true);
     const turboOf = (id) => (/^unc-/.test(String(variantOf(id) ?? '')) ? false : !isDeep(id) || deepTurbo());
     const setDeepTurbo = (on) => {
-        if (active || on === deepTurbo())
+        if (answering() || on === deepTurbo())
             return;
         store.save('deepTurbo', on);
         if (loadedId && isDeep(loadedId))
             loadModel(loadedId);
         renderControls();
     };
-    const loadModel = (id) => {
-        loading = true;
-        loadedVariant = variantOf(id);
-        renderControls();
-        renderNav();
-        whenFree(() => send({ type: 'load', model: id, context: contextLen(), variant: variantOf(id) ?? undefined, turbo: turboOf(id) }));
+    const sizeFor = (id) => {
+        const m = ctx.plan.models.find((x) => x.id === id);
+        return Math.min(contextLen(), m?.context_max ?? 32768);
     };
-    const unloadModel = () => whenFree(() => send({ type: 'unload' }));
+    const loadModel = (id) => {
+        void (async () => {
+            const m = ctx.plan.models.find((x) => x.id === id);
+            const others = loadedAll.filter((x) => x.id !== id);
+            let keep = false;
+            if (others.length && m) {
+                const near = others.map((x) => ctx.plan.models.find((y) => y.id === x.id) ?? null);
+                const alike = near.some((x) => short(x) === short(m));
+                const say = await askRoom({ id, name: alike ? m.name : short(m), variant: variantOf(id), context: sizeFor(id) }, near.map((x) => (alike && x ? x.name : short(x))));
+                if (say === 'stop') {
+                    renderControls();
+                    return;
+                }
+                keep = say === 'both';
+            }
+            loading = true;
+            loadedVariant = variantOf(id);
+            renderControls();
+            renderNav();
+            whenFree(() => send({ type: 'load', model: id, context: sizeFor(id), variant: variantOf(id) ?? undefined, turbo: turboOf(id), keep }));
+        })();
+    };
+    const unloadModel = (id) => whenFree(() => send(id ? { type: 'unload', model: id } : { type: 'unload' }));
     let draftSkills = [];
     const skillMenu = createSkills({
         picked: () => (current ? current.skills ?? [] : draftSkills),
@@ -297,33 +432,84 @@ export function runMain(root, ctx, onRescan) {
         if (!pickerMenu.contains(t) && !t.closest?.('.ctl-model'))
             closePicker();
     };
+    const makerOf = (id) => variantsOf(id).find((v) => v.info?.maker)?.info?.maker ?? faceName(id);
     function modelList(close, loadNow) {
-        const ready = ctx.plan.models.filter((m) => m.runs !== false && (downloaded.has(m.id) || variantsOf(m.id).some((v) => v.status === 'done')) && (loadNow || !isVideoChat() || canVideo(m)));
+        const ready = ctx.plan.models.filter((m) => m.runs !== false && isHere(m.id) && (loadNow || !isVideoChat() || canVideo(m)));
         if (!ready.length)
             return [h('div', { class: 'ctl-empty' }, !loadNow && isVideoChat() ? 'No Qwen model downloaded yet' : 'No models downloaded yet')];
         return ready.flatMap((m) => {
             const vs = variantsOf(m.id).filter((v) => v.status === 'done');
             return (vs.length ? vs : [null]).map((v) => {
                 const sel = m.id === model()?.id && (!v || variantOf(m.id) === v.variant);
-                const isLoaded = loadedId === m.id && (!v || loadedVariant === v.variant);
+                const isLoaded = isOn(m.id, v?.variant);
                 return h('button', {
-                    class: `ctl-item ${(loadNow ? isLoaded : sel) ? 'on' : ''}`,
+                    class: `ctl-item pick ${(loadNow ? isLoaded : sel) ? 'on' : ''}`,
                     type: 'button',
-                    disabled: loadNow && (loading || !!active),
+                    disabled: loadNow && (loading || answering()),
                     onclick: () => {
                         close();
                         if (v)
                             store.save(`variant.${m.id}`, v.variant);
-                        const reload = !!v && loadedId === m.id && loadedVariant !== v.variant && !active;
+                        const reload = !!v && isOn(m.id) && !isLoaded && !answering();
                         selectModel(m.id);
                         if (reload)
                             loadModel(m.id);
-                        else if (loadNow && loadedId !== m.id && !loading && !active)
+                        else if (loadNow && !loading && !answering())
                             loadModel(m.id);
                     },
-                }, h('span', { class: 'ctl-item-name' }, m.name), h('span', { class: 'ctl-item-sub' }, [v?.label, isLoaded ? 'Loaded' : null, m.turbo && !/^unc-/.test(String(v?.variant ?? variantOf(m.id) ?? '')) && turboOf(m.id) ? 'Turbo' : null].filter(Boolean).join(' · ')));
+                }, makerMark(makerOf(m.id), 22), h('span', { class: 'ctl-item-text' }, h('span', { class: 'ctl-item-name' }, m.name, m.vision ? h('span', { class: 'name-eye', 'data-tip': 'Understands pictures', 'aria-label': 'Understands pictures' }, icon('eye', 14)) : null), h('span', { class: 'ctl-item-sub' }, [bitsOf(v?.variant) ? `${bitsOf(v?.variant)}-bit` : v?.label, m.moe === undefined ? null : m.moe ? 'MoE' : 'Dense', isLoaded ? 'Loaded' : null, inTurbo(m.id) && !/^unc-/.test(String(v?.variant ?? variantOf(m.id) ?? '')) && turboOf(m.id) ? 'Turbo' : null].filter(Boolean).join(' · '))));
             });
         });
+    }
+    function modelPicks(close, loadNow) {
+        const rows = modelList(close, loadNow);
+        const box = h('div', { class: 'ctl-list' }, ...rows);
+        if (rows.length <= 5)
+            return [box];
+        const none = h('div', { class: 'ctl-empty hidden' }, 'No model found');
+        const find = h('input', { class: 'ctl-find-input', type: 'text', placeholder: 'Search models', 'aria-label': 'Search models', spellcheck: 'false' });
+        const shown = () => rows.filter((r) => !r.classList.contains('hidden'));
+        find.addEventListener('input', () => {
+            const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+            for (const r of rows)
+                r.classList.toggle('hidden', !words.every((w) => (r.textContent ?? '').toLowerCase().includes(w)));
+            none.classList.toggle('hidden', shown().length > 0);
+            box.scrollTop = 0;
+        });
+        const step = (e) => {
+            const list = shown();
+            const at = list.indexOf(document.activeElement);
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const next = at + (e.key === 'ArrowDown' ? 1 : -1);
+                if (next < 0)
+                    find.focus();
+                else
+                    list[Math.min(next, list.length - 1)]?.focus();
+            }
+            else if (e.key === 'Enter' && at < 0) {
+                e.preventDefault();
+                list[0]?.click();
+            }
+            else if (e.key === 'Escape') {
+                e.stopPropagation();
+                if (find.value) {
+                    find.value = '';
+                    find.dispatchEvent(new Event('input'));
+                    find.focus();
+                }
+                else
+                    close();
+            }
+        };
+        const wrap = h('div', { class: 'ctl-picks', onkeydown: step }, h('label', { class: 'ctl-find' }, icon('search', 14), find), box, none);
+        requestAnimationFrame(() => {
+            const on = box.querySelector('.ctl-item.on');
+            if (on)
+                box.scrollTop = Math.max(0, on.offsetTop - box.offsetTop - 90);
+            find.focus({ preventScroll: true });
+        });
+        return [wrap];
     }
     const tbMenu = h('div', { class: 'ctl-menu tb-menu hidden' });
     const closeTbMenu = () => {
@@ -342,28 +528,14 @@ export function runMain(root, ctx, onRescan) {
     };
     function renderTbMenu() {
         const lm = loadedId ? ctx.plan.models.find((x) => x.id === loadedId) ?? null : null;
-        const iv = chosenImage();
         const head = imageRun
             ? h('div', { class: 'ctl-empty' }, 'Making an image · stop it in the Image tab to switch models')
             : lm
-                ? h('button', { class: 'ctl-item power', type: 'button', disabled: loading || !!active, title: active ? 'Stop the reply first' : 'Unload and free the memory', onclick: () => { closeTbMenu(); unloadModel(); } }, icon('power', 14), `Offload ${withBits(short(lm), loadedVariant)}`)
+                ? h('button', { class: 'ctl-item power', type: 'button', disabled: loading || answering(), title: answering() ? 'Stop the reply first' : 'Unload and free the memory', onclick: () => { closeTbMenu(); unloadModel(); } }, icon('power', 14), loadedAll.length > 1 ? `Offload all ${loadedAll.length} models` : `Offload ${withBits(short(lm), loadedVariant)}`)
                 : imageMode
-                    ? h('button', { class: 'ctl-item power', type: 'button', onclick: () => { closeTbMenu(); send({ type: 'unload' }); } }, icon('power', 14), 'Offload Qwen-Image-2.1')
+                    ? h('button', { class: 'ctl-item power', type: 'button', onclick: () => { closeTbMenu(); send({ type: 'unload' }); } }, icon('power', 14), `Offload ${imageName()}`)
                     : h('div', { class: 'ctl-empty' }, loading ? 'Loading…' : 'Pick a model to load it now');
-        const inst = Object.keys(IMAGE_VARIANTS).filter((v) => imageDone(v));
-        const imageItem = inst.length
-            ? [h('div', { class: 'ctl-sep-label' }, 'Image generation'),
-                ...inst.map((v) => h('button', { class: `ctl-item ${chosenImage() === v && sideMode === 'image' ? 'on' : ''}`, type: 'button', disabled: !!imageRun || !!active || loading, title: 'Only one model runs at a time: this offloads the chat model', onclick: () => {
-                        closeTbMenu();
-                        setImageVariant(v);
-                        if (modelIdOf(v) === 'qwen-image-2.1-turbo')
-                            send({ type: 'image_load' });
-                        loadedId = null;
-                        setSideMode('image');
-                        renderTbMenu();
-                    } }, h('span', { class: 'ctl-item-name' }, modelNameOf(v)), h('span', { class: 'ctl-item-sub' }, [IMAGE_VARIANTS[v]?.bits, chosenImage() === v ? 'In Image tab' : null].filter(Boolean).join(' · '))))]
-            : [];
-        tbMenu.replaceChildren(head, ...(imageRun ? [] : modelList(closeTbMenu, true)), ...imageItem, h('button', { class: 'ctl-item manage', type: 'button', onclick: () => { closeTbMenu(); openSettingsAt('models'); } }, icon('layers', 14), 'Manage models'));
+        tbMenu.replaceChildren(head, ...(imageRun ? [] : modelPicks(closeTbMenu, true)), h('button', { class: 'ctl-item manage', type: 'button', onclick: () => { closeTbMenu(); openPage('models'); } }, icon('brain', 14), 'Models'));
     }
     function openTbMenu(anchor) {
         renderTbMenu();
@@ -388,22 +560,32 @@ export function runMain(root, ctx, onRescan) {
         closeTbMenu();
         window.removeEventListener('lmx:model-menu', onTbEvent);
         tbMenu.remove();
+        liveClean();
     };
     document.querySelector('.status-pill')?.classList.add('clickable');
     function openPicker() {
         const cur = model();
-        const curOn = !!cur && loadedId === cur.id;
+        const curOn = !!cur && isOn(cur.id);
         pickerMenu.replaceChildren(cur && haveModel()
-            ? h('button', { class: 'ctl-item power', type: 'button', disabled: loading || !!active, onclick: () => { closePicker(); if (curOn)
-                    unloadModel();
+            ? h('button', { class: 'ctl-item power', type: 'button', disabled: loading || answering(), onclick: () => { closePicker(); if (curOn)
+                    unloadModel(cur.id);
                 else
                     loadModel(cur.id); } }, icon('power', 14), curOn ? `Unload ${short(cur)}` : `Load ${short(cur)} now`)
-            : h('span', null), ...modelList(closePicker, false), h('button', { class: 'ctl-item manage', type: 'button', onclick: () => { closePicker(); openSettingsAt('models'); } }, icon('layers', 14), 'Manage models'));
+            : h('span', null), ...modelPicks(closePicker, false), h('button', { class: 'ctl-item manage', type: 'button', onclick: () => { closePicker(); openPage('models'); } }, icon('brain', 14), 'Models'));
         pickerMenu.classList.add('up');
         pickerMenu.classList.remove('hidden');
         document.addEventListener('mousedown', onDocPicker);
     }
     function selectModel(id) {
+        const bot = botHere();
+        if (bot) {
+            bot.model = id;
+            saveJobs();
+            if (current)
+                current.model = id;
+            renderAll();
+            return;
+        }
         ctx.modelId = id;
         store.save('model', id);
         if (!/^qwen4/i.test(id)) {
@@ -416,27 +598,39 @@ export function runMain(root, ctx, onRescan) {
             if (current.messages.length)
                 persist();
         }
-        if (loadedId && loadedId !== id && downloaded.has(id) && !active)
+        if (loadedId && !isOn(id) && isHere(id) && !answering())
             loadModel(id);
         renderAll();
     }
     function renderControls() {
+        if (crew.later(renderControls))
+            return;
         const m = model();
         window.dispatchEvent(new CustomEvent('lmx:picked', { detail: qwenPicked() }));
         const have = haveModel();
-        const on = !!m && loadedId === m.id;
+        const on = !!m && isOn(m.id);
         const state = loading ? 'loading' : on ? 'on' : 'off';
         const modelChip = h('button', { class: `chip ctl-model ${on ? 'live' : ''}`, type: 'button', title: !have ? 'Not downloaded yet' : loading ? 'Loading…' : on ? 'Loaded · click to switch or unload' : 'Not loaded · loads on first message', onclick: () => (pickerMenu.classList.contains('hidden') ? openPicker() : closePicker()) }, h('span', { class: `chip-dot ${state}` }), h('span', { class: 'chip-text' }, m ? withBits(short(m), on ? loadedVariant ?? variantOf(m.id) : variantOf(m.id)) : short(m)), icon('chevron', 13));
         const tooSmall = (s) => isVideoChat() && s < VIDEO_MIN_CTX;
         const ctxSel = select(ctxSteps().map((s) => ({ value: String(s), label: `${ctxLabel(s)} context`, disabled: s > ctxMax() || tooSmall(s), sub: s > ctxMax() ? `Does not fit in this ${PC}’s memory` : tooSmall(s) ? 'Too small for videos: the video guide and script need about 20K' : undefined })), String(contextLen()), (v) => {
             const n = Number(v);
+            const bot = botHere();
+            if (bot) {
+                bot.context = n;
+                if (current)
+                    current.ctx = n;
+                saveJobs();
+                renderMeter();
+                return;
+            }
             store.save('context', n);
-            if (loadedId && loadedCtx !== n && !active) {
+            if (loadedId && loadedCtx !== n && !answering()) {
                 loadModel(loadedId);
                 toast(`Reloading with ${ctxLabel(n)} context…`);
             }
             renderMeter();
         }, { cls: 'chip', title: 'How much of the conversation the model can see', up: true });
+        const thinks = botHere() ? !!botHere().thinking : effort !== 'off';
         const ws = folderOf() ?? '';
         const wsName = ws.split(/[\\/]/).filter(Boolean).pop() ?? ws;
         const canTools = m?.tools !== false;
@@ -465,9 +659,14 @@ export function runMain(root, ctx, onRescan) {
             })
             : null;
         const EFFORTS = [['high', 'On', 'Thinks step by step first. Slower, smarter.'], ['off', 'Off', 'Answers right away.']];
-        const thinkPop = iconPop({
-            icon: 'brain', tip: effort === 'off' ? 'Thinking: off' : 'Thinking: on', on: effort !== 'off', off: effort === 'off',
-            sections: () => [{ title: 'Thinking', items: EFFORTS.map(([v, label, sub]) => ({ label, sub, checked: (effort === 'off') === (v === 'off'), onClick: () => { effort = v; store.save('effort', v); store.save('thinking', v !== 'off'); renderControls(); } })) }],
+        const thinkPop = m?.thinks === false ? h('button', { class: 'ctl-icon off', type: 'button', disabled: true, 'data-tip': `Thinking: ${short(m)} always answers right away` }, icon('brain', 16)) : iconPop({
+            icon: 'brain', tip: thinks ? 'Thinking: on' : 'Thinking: off', on: thinks, off: !thinks,
+            sections: () => [{ title: 'Thinking', items: EFFORTS.map(([v, label, sub]) => ({ label, sub, checked: !thinks === (v === 'off'), onClick: () => { const bot = botHere(); if (bot) {
+                            bot.thinking = v !== 'off';
+                            saveJobs();
+                            renderControls();
+                            return;
+                        } effort = v; store.save('effort', v); store.save('thinking', v !== 'off'); renderControls(); } })) }],
         });
         const turboPop = isDeep(m?.id)
             ? iconPop({
@@ -560,18 +759,19 @@ export function runMain(root, ctx, onRescan) {
             skillMenu.sync();
         else
             skillMenu.close();
+        drawSend();
         renderMeter();
         renderAttach();
-        input.placeholder = isPcChat() ? (current?.messages.length ? 'Tell Qwen 4 what to do next' : 'Tell Qwen 4 what to do, like “open Notepad and write a shopping list”') : isVideoChat() ? (current?.messages.length ? 'Ask for changes to the video' : 'Describe your video') : `Message ${short(m).replace(/^(DeepSeek)\b.*/, '$1')}`;
+        input.placeholder = isPcChat() ? (current?.messages.length ? 'Tell Qwen 4 what to do next' : 'Tell Qwen 4 what to do, like “open Notepad and write a shopping list”') : isVideoChat() ? (current?.messages.length ? 'Ask for changes to the video' : 'Describe your video') : botHere() ? `Message ${botHere().name}` : `Message ${m ? short(m).trim().split(/[\s_-]+/)[0] : 'the model'}`;
     }
     const canSkill = () => !isVideoChat() && !isPcChat() && !current?.jobId;
     const idleMins = () => store.load('idleMins', 15);
     const sendIdle = () => send({ type: 'config', idle_unload_secs: idleMins() * 60 });
     let clearArmed = false;
     let clearTimer;
-    let section = 'about';
+    let section = 'you';
     function clearAllChats() {
-        if (active)
+        if (answering())
             return;
         dropFiles(chats.flatMap((c) => c.messages.flatMap((x) => x.files ?? [])));
         chats = [];
@@ -580,26 +780,48 @@ export function runMain(root, ctx, onRescan) {
         toast('All chats deleted.');
         renderAll();
     }
-    const modelsNav = h('button', { class: 'nav-btn', type: 'button', onclick: () => showView(view === 'models' ? 'chat' : 'models') });
+    const me = createMe((p) => (view === 'models' && page === p ? goBack() : openPage(p)));
+    const goBack = () => showView(sideMode === 'jobs' && !current?.jobId ? 'job' : sideMode === 'image' ? 'image' : 'chat');
     const renderNav = () => {
-        modelsNav.classList.toggle('on', view === 'models');
-        modelsNav.dataset.tip = 'Settings';
-        modelsNav.replaceChildren(icon('gear', 16), h('span', { class: 'nav-label' }, 'Settings'));
+        me.mark(view === 'models' ? page : null);
     };
     const searchInput = h('input', { class: 'search-input', type: 'text', placeholder: 'Search chats', spellcheck: 'false' });
     const searchRow = h('div', { class: 'side-search hidden' }, icon('search', 15), searchInput, iconBtn('close', 'Close search', () => closeSearch(), 'sm'));
     const chatList = h('div', { class: 'chat-list' });
     const sideNewLabel = h('span', { class: 'side-label' }, 'New chat');
-    const sideNewBtn = h('button', { class: 'btn btn-primary side-new', 'data-tip': 'New chat', onclick: () => (sideMode === 'jobs' ? createJob() : sideMode === 'video' ? newVideo() : sideMode === 'image' ? newImage() : newChat()) }, icon('plus', 16), sideNewLabel);
+    const sideNewBtn = h('button', { class: 'btn btn-primary side-new', 'data-tip': 'New chat', onclick: () => (sideMode === 'jobs' ? (showView('job'), maxx.newBot()) : sideMode === 'video' ? newVideo() : sideMode === 'image' ? newImage() : newChat()) }, icon('plus', 16), sideNewLabel);
     const sideTabs = h('div', { class: 'side-tabs four', role: 'tablist' });
     function renderSideTabs() {
-        const label = sideMode === 'jobs' ? 'New job' : sideMode === 'video' ? 'New video' : sideMode === 'image' ? 'New image' : 'New chat';
+        const label = sideMode === 'jobs' ? 'New bot' : sideMode === 'video' ? 'New video' : sideMode === 'image' ? 'New image' : 'New chat';
         sideNewLabel.textContent = label;
         sideNewBtn.dataset.tip = label;
-        const runningJob = jobs.some((j) => isJobRunning(j));
-        const rendering = !!active?.chat?.video && (active.msg.steps ?? []).some((s) => s.kind === 'video' && (s.status === 'running' || s.status === 'pending'));
-        const tab = (m, ic, name, busy) => h('button', { class: `side-tab ${sideMode === m ? 'on' : ''}`, type: 'button', 'data-tip': name, onclick: () => setSideMode(m) }, icon(ic, 15), h('span', { class: 'side-label' }, name), busy ? h('span', { class: 'spinner-xs' }) : null);
-        sideTabs.replaceChildren(tab('chats', 'chat', 'Chat', false), tab('video', 'film', 'Video', rendering), tab('image', 'image', 'Image', !!imageRun), tab('jobs', 'agent', 'Job', runningJob));
+        const KINDS = [['chats', 'chat', 'Chat', 'Talk, write code, use tools'], ['image', 'image', 'Image', 'Make pictures from words'], ['video', 'film', 'Video', 'Make videos from words']];
+        if (sideMode !== 'jobs')
+            lastKind = sideMode;
+        const now = KINDS.find((k) => k[0] === lastKind) ?? KINDS[0];
+        const on = sideMode !== 'jobs';
+        const menu = h('div', { class: 'kind-menu hidden', role: 'menu' }, ...KINDS.map(([m, ic, name, sub]) => h('button', { class: `kind-item ${lastKind === m && on ? 'on' : ''}`, type: 'button', role: 'menuitem', onclick: () => { shut(); setSideMode(m); } }, icon(ic, 17), h('span', null, h('b', null, name), h('span', null, sub)))));
+        const shut = () => {
+            menu.classList.add('hidden');
+            document.removeEventListener('mousedown', away, true);
+            document.removeEventListener('keydown', esc, true);
+        };
+        const away = (e) => {
+            if (!sideTabs.contains(e.target))
+                shut();
+        };
+        const esc = (e) => {
+            if (e.key === 'Escape')
+                shut();
+        };
+        const drop = () => {
+            if (!menu.classList.contains('hidden'))
+                return shut();
+            menu.classList.remove('hidden');
+            document.addEventListener('mousedown', away, true);
+            document.addEventListener('keydown', esc, true);
+        };
+        sideTabs.replaceChildren(h('div', { class: `side-tab split ${on ? 'on' : ''}` }, h('button', { class: 'split-main', type: 'button', 'data-tip': now[2], onclick: () => (on ? drop() : setSideMode(now[0])) }, icon(now[1], 15), h('span', { class: 'side-label' }, now[2])), h('button', { class: 'split-drop', type: 'button', 'aria-label': 'Chat, Image or Video', 'aria-haspopup': 'menu', onclick: drop }, icon('chevron', 13))), h('button', { class: `side-tab bots ${on ? '' : 'on'}`, type: 'button', 'data-tip': 'Bot', onclick: () => setSideMode('jobs') }, icon('bot', 15), h('span', { class: 'side-label' }, 'Bot')), menu);
     }
     function setChatTools(v) {
         if (current) {
@@ -613,20 +835,84 @@ export function runMain(root, ctx, onRescan) {
         toast(v ? 'Tools on: the AI can work with files, commands and the web.' : 'Tools off: faster replies, chat only.');
         renderControls();
     }
+    const putBot = (b) => {
+        const now = Date.now();
+        const live = jobs.find((x) => x.id === b.id);
+        if (!live) {
+            const fresh = { ...b, created: now, since: now };
+            jobs.unshift(fresh);
+            saveJobs();
+            if (!fresh.folder) {
+                void window.lmx.botFolder(fresh.id, fresh.name).then((p) => {
+                    if (!p || fresh.folder)
+                        return;
+                    fresh.folder = p;
+                    saveJobs();
+                });
+            }
+            return fresh;
+        }
+        const again = JSON.stringify([live.schedule, live.enabled]) !== JSON.stringify([b.schedule, b.enabled]);
+        Object.assign(live, { name: b.name, label: b.label, look: b.look, prompt: b.prompt, skill: b.skill, skillName: b.skillName, schedule: b.schedule, enabled: b.enabled, model: b.model, context: b.context, thinking: b.thinking, folder: b.folder, alert: b.alert }, again ? { since: now, count: 0 } : {});
+        for (const c of chats)
+            if (c.jobId === live.id)
+                c.title = live.name;
+        saveJobs();
+        return live;
+    };
+    const putCycle = (c) => {
+        const now = Date.now();
+        const live = cycles.find((x) => x.id === c.id);
+        const out = live ?? { ...c, created: now, since: now };
+        if (live) {
+            const again = JSON.stringify([live.schedule, live.enabled]) !== JSON.stringify([c.schedule, c.enabled]);
+            Object.assign(live, { name: c.name, steps: c.steps, schedule: c.schedule, enabled: c.enabled }, again ? { since: now, count: 0 } : {});
+        }
+        else
+            cycles.unshift(out);
+        store.save('cycles', cycles);
+        return out;
+    };
+    let lastKind = 'chats';
+    let introSeen = false;
+    let turning = false;
+    const held = (again) => view === 'job' && maxx.holds(again);
     function setSideMode(m) {
+        if (turning || held(() => setSideMode(m)))
+            return;
+        if (m === 'jobs' && sideMode !== 'jobs') {
+            turning = true;
+            overButtons(true);
+            void playBotIntro(() => {
+                turning = false;
+                introSeen = true;
+                moveTo('jobs');
+            }, !introSeen).finally(() => overButtons(false));
+            return;
+        }
+        moveTo(m);
+    }
+    function moveTo(m) {
         if (appEl.classList.contains('rail'))
             appEl.classList.add('rail-open');
         const changed = sideMode !== m;
         sideMode = m;
         store.save('sideMode', m);
         if (m === 'jobs') {
-            if (!currentJob || !jobs.includes(currentJob))
-                currentJob = jobs[0] ?? null;
+            if (current && !current.jobId)
+                current = null;
+            maxx.home();
             showView('job');
             return;
         }
         if (m === 'image') {
             showView('image');
+            return;
+        }
+        if (m === 'video' && videoEngine === 'h3') {
+            if (current)
+                current = null;
+            showView('clip');
             return;
         }
         const wantVideo = m === 'video';
@@ -643,7 +929,7 @@ export function runMain(root, ctx, onRescan) {
         renderChatList();
     }
     const lockBtn = iconBtn('lock', 'Lock THP Gateway now', () => void lockOrSetup(), 'side-lock');
-    const sidebar = h('aside', { class: 'sidebar' }, h('div', { class: 'side-top' }, sideNewBtn, h('div', { class: 'side-icons' }, iconBtn('search', `Search (${KEY}K)`, () => openSearch()), lockBtn, iconBtn('sidebar', `Hide sidebar (${KEY}B)`, () => setCollapsed(true)))), sideTabs, searchRow, chatList, h('div', { class: 'side-foot settings-foot' }, modelsNav));
+    const sidebar = h('aside', { class: 'sidebar' }, h('div', { class: 'side-top' }, sideNewBtn, h('div', { class: 'side-icons' }, iconBtn('search', `Search (${KEY}K)`, () => openSearch()), lockBtn, iconBtn('sidebar', `Hide sidebar (${KEY}B)`, () => setCollapsed(true)))), sideTabs, searchRow, chatList, me.el);
     function snippet(text, q) {
         const i = text.toLowerCase().indexOf(q.toLowerCase());
         if (i < 0)
@@ -656,9 +942,10 @@ export function runMain(root, ctx, onRescan) {
         const out = [];
         const actions = [
             { group: 'Actions', title: 'New chat', icon: 'plus', hint: '', run: () => { setSideMode('chats'); newChat(); } },
-            { group: 'Actions', title: 'New job', icon: 'agent', run: () => { setSideMode('jobs'); createJob(); } },
+            { group: 'Actions', title: 'Bots', icon: 'bot', run: () => setSideMode('jobs') },
             { group: 'Actions', title: 'New video', icon: 'film', run: () => { setSideMode('video'); newVideo(); } },
-            { group: 'Actions', title: 'Settings', icon: 'gear', run: () => showView('models') },
+            { group: 'Actions', title: 'Settings', icon: 'gear', run: () => openPage('app') },
+            { group: 'Actions', title: 'Models', icon: 'brain', run: () => openPage('models') },
             { group: 'Actions', title: 'Open the side panel', icon: 'sidebar', run: () => { if (current?.messages.length)
                     panel.show();
                 else
@@ -666,18 +953,23 @@ export function runMain(root, ctx, onRescan) {
         ];
         out.push(...actions.filter((a) => !ql || a.title.toLowerCase().includes(ql)));
         const found = !ql
-            ? chats.slice(0, 8).map((c) => ({ c, sub: groupLabel(c.updated) }))
-            : chats
+            ? chats.filter((c) => !c.jobId).slice(0, 8).map((c) => ({ c, sub: groupLabel(c.updated) }))
+            : [...chats].sort((a, b) => Number(!!a.jobId) - Number(!!b.jobId))
                 .map((c) => {
-                if (c.title.toLowerCase().includes(ql))
+                if (!c.jobId && c.title.toLowerCase().includes(ql))
                     return { c, sub: groupLabel(c.updated) };
                 const m = c.messages.find((x) => x.text.toLowerCase().includes(ql));
                 return m ? { c, sub: snippet(m.text, q) } : null;
             })
                 .filter((x) => !!x)
-                .slice(0, 30);
-        out.push(...found.map(({ c, sub }) => ({ group: c.jobId ? 'Job runs' : c.video ? 'Videos' : 'Chats', title: c.title, sub, icon: c.jobId ? 'clock' : c.video ? 'film' : 'chat', run: () => { setSideMode(c.video ? 'video' : 'chats'); openChat(c); } })));
-        out.push(...jobs.filter((j) => !ql || j.name.toLowerCase().includes(ql) || j.prompt.toLowerCase().includes(ql)).slice(0, 10).map((j) => ({ group: 'Jobs', title: j.name, sub: describe(j.schedule), icon: 'agent', run: () => { setSideMode('jobs'); openJob(j); } })));
+                .slice(0, 200);
+        out.push(...found.map(({ c, sub }) => ({ group: c.jobId ? 'Bot chats' : c.video ? 'Videos' : 'Chats', title: c.title, sub, icon: c.jobId ? 'bot' : c.video ? 'film' : 'chat', run: () => { if (c.jobId)
+                sideMode = 'jobs';
+            else
+                setSideMode(c.video ? 'video' : 'chats'); openChat(c); } })));
+        const hit = (...t) => t.some((x) => x?.toLowerCase().includes(ql));
+        out.push(...jobs.filter((j) => !ql || hit(j.name, j.label, j.prompt, j.skillName)).slice(0, ql ? 200 : 8).map((j) => ({ group: 'Bots', title: j.name, sub: ql && !hit(j.name, j.label) ? snippet(j.prompt, q) || j.skillName : j.label || describe(j.schedule), icon: 'bot', run: () => { sideMode = 'jobs'; openBot(j); } })));
+        out.push(...cycles.filter((c) => !ql || hit(c.name, ...c.steps.flatMap((s) => [s.pass, jobs.find((j) => j.id === s.bot)?.name]))).slice(0, ql ? 200 : 4).map((c) => ({ group: 'Cycles', title: c.name, sub: `${c.steps.length} ${c.steps.length === 1 ? 'bot' : 'bots'}`, icon: 'repeat', run: () => { setSideMode('jobs'); maxx.openCycle(c.id); } })));
         return ql ? out : [...out.filter((x) => x.group !== 'Actions'), ...out.filter((x) => x.group === 'Actions')];
     }
     function openSearch() {
@@ -701,15 +993,34 @@ export function runMain(root, ctx, onRescan) {
             chatList.querySelector('.chat-open')?.click();
     });
     function renderJobList() {
-        clear(chatList);
-        if (!jobs.length) {
-            chatList.append(emptyCard('job', 'No jobs yet', 'Give the AI a task to repeat, like a market brief every morning at 7.'));
-            return;
+        maxx.list(chatList, view === 'chat' ? current?.jobId ?? null : null);
+    }
+    function pinBtn(on, flip) {
+        const label = on ? 'Unpin' : 'Pin on top';
+        return h('button', { class: `chat-del chat-pin ${on ? 'on' : ''}`, type: 'button', title: label, 'aria-label': label, 'aria-pressed': String(on), onclick: flip }, icon('pin', 14));
+    }
+    function pinChat(c) {
+        c.pinned = c.pinned ? undefined : Date.now();
+        persist();
+        renderChatList();
+    }
+    function listGroups(list, pin, when, row) {
+        const top = list.filter((x) => pin(x) > 0).sort((a, b) => pin(b) - pin(a));
+        let last = '';
+        const first = list.find((x) => !(pin(x) > 0)) ?? top[0];
+        if (top.length) {
+            last = groupLabel(when(first));
+            chatList.append(h('div', { class: 'chat-group' }, last), ...top.map(row));
         }
-        for (const j of jobs) {
-            const running = isJobRunning(j);
-            const n = nextRun(j, running);
-            chatList.append(h('div', { class: `chat-item job-item ${j === currentJob && view === 'job' ? 'on' : ''}` }, h('button', { class: 'chat-open job-open', title: `${j.name}\n${describe(j.schedule)}`, onclick: () => openJob(j) }, h('span', { class: `job-dot ${running ? 'run' : j.enabled && j.prompt.trim() ? 'on' : 'off'}` }), h('span', { class: 'job-text' }, h('span', { class: 'job-name' }, j.name), h('span', { class: 'job-sub' }, running ? 'Running now' : !j.enabled ? 'Paused' : n === null ? describe(j.schedule) : `Next ${whenText(n)}`)))));
+        for (const x of list) {
+            if (pin(x) > 0)
+                continue;
+            const g = groupLabel(when(x));
+            if (g !== last) {
+                chatList.append(h('div', { class: 'chat-group' }, g));
+                last = g;
+            }
+            chatList.append(row(x));
         }
     }
     function videoThumb(v, cls) {
@@ -724,24 +1035,114 @@ export function runMain(root, ctx, onRescan) {
     function renderVideoList() {
         clear(chatList);
         const list = chats.filter((c) => c.video);
-        if (!list.length) {
+        if (clipRun) {
+            chatList.append(h('div', { class: `chat-item vid-item ${view === 'clip' && !clipCurrent ? 'on' : ''}` }, h('button', { class: 'chat-open vid-open', title: clipRun.prompt, onclick: () => newClip() }, h('span', { class: 'vid-mini' }, h('span', { class: 'spinner-xs' })), h('span', { class: 'job-text' }, h('span', { class: 'job-name' }, clipRun.prompt), h('span', { class: 'job-sub' }, 'Making…')))));
+        }
+        if (!list.length && !clips.length && !clipRun) {
             chatList.append(emptyCard('video', 'No videos yet', `Describe one and it is saved as an MP4 on your ${PC}.`));
         }
-        let lastGroup = '';
-        for (const c of list) {
-            const g = groupLabel(c.updated);
-            if (g !== lastGroup) {
-                chatList.append(h('div', { class: 'chat-group' }, g));
-                lastGroup = g;
-            }
+        const isClip = (x) => 'prompt' in x;
+        const both = [...list, ...clips].sort((a, b) => (isClip(b) ? b.created : b.updated) - (isClip(a) ? a.created : a.updated));
+        listGroups(both, (x) => x.pinned ?? 0, (x) => (isClip(x) ? x.created : x.updated), (x) => {
+            if (isClip(x))
+                return clipRow(x);
+            const c = x;
             const mine = videos.filter((v) => v.chatId === c.id);
             const latest = mine[0];
             const confirming = pendingDelete === c.id;
-            const live = active?.chat === c;
+            const live = !!crew.find((s) => s.active?.chat === c);
             const sub = live ? 'Working…' : latest ? `${mine.length > 1 ? `${mine.length} videos · ` : ''}${latest.duration.toFixed(1)} s · ${latest.width}×${latest.height}` : 'No video yet';
-            chatList.append(h('div', { class: `chat-item vid-item ${c === current && view === 'chat' ? 'on' : ''}` }, h('button', { class: 'chat-open vid-open', title: c.title, onclick: () => openChat(c) }, videoThumb(latest, `vid-mini ${latest && latest.height > latest.width ? 'tall' : ''}`), h('span', { class: 'job-text' }, h('span', { class: 'job-name' }, c.title), h('span', { class: 'job-sub' }, live ? h('span', { class: 'spinner-xs' }) : null, sub))), h('button', { class: `chat-del ${confirming ? 'confirm' : ''}`, title: confirming ? 'Click again to delete the video and its files' : 'Delete video', onclick: () => askDelete(c) }, confirming ? 'Delete' : icon('trash', 14))));
-        }
+            return h('div', { class: `chat-item vid-item ${c === current && view === 'chat' ? 'on' : ''}` }, h('button', { class: 'chat-open vid-open', title: c.title, onclick: () => openChat(c) }, videoThumb(latest, `vid-mini ${latest && latest.height > latest.width ? 'tall' : ''}`), h('span', { class: 'job-text' }, h('span', { class: 'job-name' }, c.title), h('span', { class: 'job-sub' }, live ? h('span', { class: 'spinner-xs' }) : null, sub))), pinBtn(!!c.pinned, () => pinChat(c)), h('button', { class: `chat-del ${confirming ? 'confirm' : ''}`, title: confirming ? 'Click again to delete the video and its files' : 'Delete video', onclick: () => askDelete(c) }, confirming ? 'Delete' : icon('trash', 14)));
+        });
         chatList.append(h('button', { class: 'vid-folder', type: 'button', title: videosRoot ?? 'Videos folder', onclick: () => void window.lmx.openMediaDir('videos') }, icon('folder', 13), 'Open the Videos folder'));
+    }
+    const setVideoEngine = (e) => {
+        videoEngine = e;
+        store.save('videoEngine', e);
+        newVideo();
+    };
+    function openClip(it) {
+        clipCurrent = it;
+        appEl.classList.remove('rail-open');
+        if (view !== 'clip')
+            showView('clip');
+        else
+            clipView.render();
+        renderChatList();
+    }
+    function newClip() {
+        clipCurrent = null;
+        if (view !== 'clip')
+            showView('clip');
+        clipView.render();
+        clipView.focus();
+        renderChatList();
+    }
+    function askDeleteClip(it) {
+        if (pendingDelete === it.id) {
+            pendingDelete = null;
+            clips = clips.filter((x) => x.id !== it.id);
+            store.save('clips', clips);
+            if (clipCurrent?.id === it.id)
+                clipCurrent = null;
+            if (panel.video?.path === it.path)
+                panel.clearVideo();
+            void window.lmx.deleteVideo({ files: [it.path, ...(it.thumb ? [it.thumb] : [])] });
+            renderClips();
+            return;
+        }
+        pendingDelete = it.id;
+        window.clearTimeout(pendingTimer);
+        pendingTimer = window.setTimeout(() => {
+            pendingDelete = null;
+            renderChatList();
+        }, 3000);
+        renderChatList();
+    }
+    function renderClips() {
+        renderSideTabs();
+        if (sideMode === 'video')
+            renderChatList();
+        if (view === 'clip')
+            clipView.render();
+        panel.renderIf('media');
+    }
+    async function makeClip(prompt, width, height, seconds, sound) {
+        if (clipRun || imageRun)
+            return;
+        if (answering() || loading) {
+            toast('The chat is busy right now. Make the video when it is done.');
+            return;
+        }
+        if (!clipReady()) {
+            toast('Download the video model first.');
+            return;
+        }
+        const dir = videosRoot ?? (videosRoot = await window.lmx.videosDir());
+        if (!dir) {
+            toast('Could not open the Videos folder.');
+            return;
+        }
+        const id = newId('v');
+        const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'video';
+        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+        const sep = dir.includes('\\') ? '\\' : '/';
+        clipView.setError(null);
+        clipCurrent = null;
+        clipRun = { id, prompt, width, height, seconds, stage: 'text', progress: 0, started: Date.now() };
+        send({ type: 'video', id, prompt, width, height, seconds, seed: Math.floor(Math.random() * 2147483647), variant: chosenClip(), sound, out: `${dir}${sep}${slug}-${stamp}.mp4` });
+        loadedId = null;
+        void window.lmx.keepAwake(true);
+        renderClips();
+        renderControls();
+    }
+    function clipRow(it) {
+        const confirming = pendingDelete === it.id;
+        return h('div', { class: `chat-item vid-item ${clipCurrent?.id === it.id && view === 'clip' ? 'on' : ''}` }, h('button', { class: 'chat-open vid-open', title: it.prompt, onclick: () => openClip(it) }, videoThumb(it, `vid-mini ${it.height > it.width ? 'tall' : ''}`), h('span', { class: 'job-text' }, h('span', { class: 'job-name' }, it.prompt), h('span', { class: 'job-sub' }, `${it.duration.toFixed(1)} s · ${it.width}×${it.height}`))), pinBtn(!!it.pinned, () => {
+            it.pinned = it.pinned ? undefined : Date.now();
+            store.save('clips', clips);
+            renderChatList();
+        }), h('button', { class: `chat-del ${confirming ? 'confirm' : ''}`, title: confirming ? 'Click again to delete the video' : 'Delete video', onclick: () => askDeleteClip(it) }, confirming ? 'Delete' : icon('trash', 14)));
     }
     function imageThumb(it) {
         const box = h('span', { class: `vid-mini ${it.height > it.width ? 'tall' : ''}` }, icon('image', 14));
@@ -807,20 +1208,22 @@ export function runMain(root, ctx, onRescan) {
         if (!images.length && !imageRun) {
             chatList.append(emptyCard('image', 'No images yet', `Describe one and it is made on your ${PC}.`));
         }
-        let lastGroup = '';
-        for (const [tid, list] of threads) {
+        const pins = store.load('pinnedImages', {});
+        listGroups([...threads.entries()], ([tid]) => pins[tid] ?? 0, ([, list]) => list[0].created, ([tid, list]) => {
             const latest = list[0];
             const first = list[list.length - 1];
-            const g = groupLabel(latest.created);
-            if (g !== lastGroup) {
-                chatList.append(h('div', { class: 'chat-group' }, g));
-                lastGroup = g;
-            }
             const confirming = pendingDelete === tid;
             const making = imageRun?.thread === tid;
             const title = first.ask ?? first.prompt;
-            chatList.append(h('div', { class: `chat-item vid-item ${imageThread === tid && view === 'image' ? 'on' : ''}` }, h('button', { class: 'chat-open vid-open', title, onclick: () => openImage(latest) }, imageThumb(latest), h('span', { class: 'job-text' }, h('span', { class: 'job-name' }, title), h('span', { class: 'job-sub' }, making ? h('span', { class: 'spinner-xs' }) : null, making ? 'Making…' : list.length > 1 ? `${list.length} pictures` : `${latest.width}×${latest.height}`))), h('button', { class: `chat-del ${confirming ? 'confirm' : ''}`, title: confirming ? 'Click again to delete these pictures' : 'Delete', onclick: () => askDeleteImage(tid) }, confirming ? 'Delete' : icon('trash', 14))));
-        }
+            return h('div', { class: `chat-item vid-item ${imageThread === tid && view === 'image' ? 'on' : ''}` }, h('button', { class: 'chat-open vid-open', title, onclick: () => openImage(latest) }, imageThumb(latest), h('span', { class: 'job-text' }, h('span', { class: 'job-name' }, title), h('span', { class: 'job-sub' }, making ? h('span', { class: 'spinner-xs' }) : null, making ? 'Making…' : list.length > 1 ? `${list.length} pictures` : `${latest.width}×${latest.height}`))), pinBtn(!!pins[tid], () => {
+                if (pins[tid])
+                    delete pins[tid];
+                else
+                    pins[tid] = Date.now();
+                store.save('pinnedImages', Object.fromEntries(Object.entries(pins).filter(([k]) => threads.has(k))));
+                renderChatList();
+            }), h('button', { class: `chat-del ${confirming ? 'confirm' : ''}`, title: confirming ? 'Click again to delete these pictures' : 'Delete', onclick: () => askDeleteImage(tid) }, confirming ? 'Delete' : icon('trash', 14)));
+        });
         chatList.append(h('button', { class: 'vid-folder', type: 'button', title: imagesRoot ?? 'Images folder', onclick: () => void window.lmx.openMediaDir('images') }, icon('folder', 13), 'Open the Images folder'));
     }
     function renderImages() {
@@ -844,7 +1247,7 @@ export function runMain(root, ctx, onRescan) {
     async function makeImage(prompt, width, height, jobId, o = {}) {
         if (imageRun)
             return;
-        if (active || loading) {
+        if (answering() || loading) {
             toast('The chat is busy right now. Make the image when it is done.');
             return;
         }
@@ -862,16 +1265,13 @@ export function runMain(root, ctx, onRescan) {
         const slug = ask.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
         const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17);
         const sep = dir.includes('\\') ? '\\' : '/';
-        const variant = chosenImage();
-        const modelId = modelIdOf(variant);
-        const canEdit = modelId === 'qwen-image-2.1-turbo';
-        const seed = canEdit && o.editOf ? o.editOf.seed : o.seed ?? Math.floor(Math.random() * 2147483647);
+        const seed = o.editOf ? o.editOf.seed : o.seed ?? Math.floor(Math.random() * 2147483647);
         const thread = o.thread ?? id;
         imageView.setError(null);
-        imageRun = { id, prompt, width, height, stage: 'text', progress: 0, started: Date.now(), jobId, thread, ask, edit: canEdit && (!!o.editOf || !!o.changed) };
+        imageRun = { id, prompt, width, height, stage: 'text', progress: 0, started: Date.now(), jobId, thread, ask, edit: !!o.editOf || !!o.changed };
         if (!jobId && !o.thread)
             imageThread = thread;
-        send({ type: 'image', id, prompt, width, height, seed, variant, model: modelId, out: `${dir}${sep}${slug}-${stamp}.png`, ...(canEdit && o.editOf ? { edit_of: o.editOf.path, init_step: 5 } : {}) });
+        send({ type: 'image', id, prompt, width, height, seed, model: imageHome(chosenImage()), variant: chosenImage(), few: imageKind(chosenImage())?.few !== false, out: `${dir}${sep}${slug}-${stamp}.png`, ...(o.editOf ? { edit_of: o.editOf.path, init_step: 5 } : {}) });
         loadedId = null;
         void window.lmx.keepAwake(true);
         renderImages();
@@ -904,19 +1304,13 @@ export function runMain(root, ctx, onRescan) {
             chatList.append(emptyCard('search', `No chats match “${query.trim()}”`));
             return;
         }
-        let lastGroup = '';
-        for (const c of list) {
-            const g = groupLabel(c.updated);
-            if (g !== lastGroup) {
-                chatList.append(h('div', { class: 'chat-group' }, g));
-                lastGroup = g;
-            }
+        listGroups(list, (c) => c.pinned ?? 0, (c) => c.updated, (c) => {
             const confirming = pendingDelete === c.id;
-            chatList.append(h('div', { class: `chat-item ${c === current && view === 'chat' ? 'on' : ''}` }, h('button', { class: 'chat-open', title: c.title, onclick: () => openChat(c) }, c.jobId ? h('span', { class: 'chat-job-ic' }, icon('clock', 12)) : null, c.title), h('button', { class: `chat-del ${confirming ? 'confirm' : ''}`, title: confirming ? 'Click again to delete' : 'Delete chat', onclick: () => askDelete(c) }, confirming ? 'Delete' : icon('trash', 14))));
-        }
+            return h('div', { class: `chat-item ${c === current && view === 'chat' ? 'on' : ''}` }, h('button', { class: 'chat-open', title: c.title, onclick: () => openChat(c) }, c.title), pinBtn(!!c.pinned, () => pinChat(c)), h('button', { class: `chat-del ${confirming ? 'confirm' : ''}`, title: confirming ? 'Click again to delete' : 'Delete chat', onclick: () => askDelete(c) }, confirming ? 'Delete' : icon('trash', 14)));
+        });
     }
     function askDelete(c) {
-        if (active && current === c)
+        if (crew.find((s) => (s.active?.chat ?? s.botRun?.chat) === c))
             return;
         if (pendingDelete === c.id) {
             dropFiles(c.messages.flatMap((x) => x.files ?? []));
@@ -976,17 +1370,22 @@ export function runMain(root, ctx, onRescan) {
     const warmPct = h('span', { class: 'hud-warm-pct' }, '0%');
     const hudWarm = h('div', { class: 'hud-item hud-warm hidden', 'data-tip': 'Replies speed up once this finishes' }, h('span', { class: 'hud-label' }, 'Warming up'), h('span', { class: 'hud-val hud-warm-val' }, h('span', { class: 'hud-warm-bar' }, warmFill), warmPct));
     const head = h('header', { class: 'chat-head' }, h('div', { class: 'head-left' }, expandBtn, chatTitle), h('div', { class: 'head-right' }, h('div', { class: 'hud' }, hudWarm, hudItem('First token', hudTtft), hudItem('Speed', hudRate)), tasksBtn));
-    let warmT0 = 0;
     let warmStale;
+    let warming = false;
+    const syncHead = () => {
+        const empty = !current?.messages.length;
+        hudWarm.classList.toggle('hidden', !warming || empty);
+        head.classList.toggle('hidden', empty);
+        head.classList.toggle('bare', empty);
+    };
     const warmHide = () => {
-        warmT0 = 0;
         window.clearTimeout(warmStale);
-        hudWarm.classList.add('hidden');
+        warming = false;
+        syncHead();
     };
     const warmFinish = () => {
-        if (hudWarm.classList.contains('hidden'))
-            return warmHide();
-        warmT0 = 0;
+        if (!warming)
+            return;
         window.clearTimeout(warmStale);
         hudWarm.classList.remove('sweep');
         warmFill.style.width = '100%';
@@ -998,17 +1397,12 @@ export function runMain(root, ctx, onRescan) {
             warmHide();
         if (m.type !== 'warm_progress')
             return;
-        const total = Number(m.total) || 0;
-        if (m.finished || total <= 0)
+        if (m.finished)
             return warmFinish();
-        const frac = Math.min(1, (Number(m.done) || 0) / total);
-        const now = performance.now();
-        if (!warmT0)
-            warmT0 = now;
-        const secs = (now - warmT0) / 1000 + 1;
-        if (hudWarm.classList.contains('hidden') && secs >= 2 && ((1 - frac) * secs) / Math.max(frac, 1e-6) > 10)
-            hudWarm.classList.remove('hidden');
-        const pct = Math.floor(frac * 100);
+        const total = Number(m.total) || 0;
+        const pct = total > 0 ? Math.min(100, Math.floor((100 * (Number(m.done) || 0)) / total)) : 0;
+        warming = true;
+        syncHead();
         hudWarm.classList.toggle('sweep', pct < 1);
         warmFill.style.width = `${pct}%`;
         warmPct.textContent = `${pct}%`;
@@ -1055,7 +1449,7 @@ export function runMain(root, ctx, onRescan) {
         attachRow.classList.toggle('hidden', !pending.length && !attaching);
         attachStrip.replaceChildren(...pending.map((r) => fileChip(r, {
             note: r.kind === 'image' && !sees() ? `${short(model())} cannot see images` : undefined,
-            sub: 'Model cannot see images',
+            sub: r.thumb ? 'Not seen' : 'Model cannot see images',
             onRemove: () => {
                 pending = pending.filter((x) => x !== r);
                 dropFiles([r]);
@@ -1256,11 +1650,15 @@ export function runMain(root, ctx, onRescan) {
             transcript.scrollTop = transcript.scrollHeight;
     }).observe(transcript);
     const heroSub = h('div', { class: 'hero-sub' });
-    const greetEl = h('h1', { class: 'greet' }, hello);
-    const heroInner = h('div', { class: 'start-inner' }, logo(48), greetEl, heroSub);
+    const greetEl = h('h1', { class: 'greet' }, withName(hello));
+    onName(() => { if (!current && !isVideoChat())
+        greetEl.textContent = withName(hello); });
+    const heroMark = h('div', { class: 'hero-mark' }, logo(48));
+    const heroInner = h('div', { class: 'start-inner' }, heroMark, greetEl, heroSub);
     const hero = h('div', { class: 'start' }, expandHero, heroInner);
     const banner = h('div', { class: 'banner hidden' });
-    const chatView = h('main', { class: 'chat' }, head, banner, transcript, hero);
+    const botHead = h('header', { class: 'bot-head hidden' });
+    const chatView = h('main', { class: 'chat' }, head, botHead, banner, transcript, hero);
     const modelsView = h('main', { class: 'models-view hidden' });
     const jobView = h('main', { class: 'job-view hidden' });
     const imageView = createImageView({
@@ -1277,16 +1675,42 @@ export function runMain(root, ctx, onRescan) {
         copy: (p) => void window.lmx.copyImage(p).then((ok) => toast(ok ? 'Image copied.' : 'Could not copy the image.')),
         showItem: (p) => void window.lmx.showItem(p),
         open: (p) => void showImage(p),
-        chatBusy: () => !!active,
+        chatBusy: () => answering(),
+        choose: () => {
+            openPage('models');
+            toTab('all', 'image');
+        },
         mic: (box) => dictation(() => (text) => insertText(box, text)),
     });
-    for (const v of [imageView.el]) {
+    const clipView = createClipView({
+        current: () => clipCurrent,
+        running: () => clipRun,
+        mediaUrl: (p) => mediaUrl(p),
+        generate: (prompt, w, hh, secs, snd) => void makeClip(prompt, w, hh, secs, snd),
+        stop: () => {
+            if (clipRun)
+                send({ type: 'video_stop', id: clipRun.id });
+        },
+        showItem: (p) => void window.lmx.showItem(p),
+        open: (p) => void mediaUrl(p).then((url) => {
+            const it = clips.find((x) => x.path === p);
+            if (url && it)
+                panel.playVideo({ ...it, url, codec: it.codec === 'vp9' ? 'VP9' : 'H.264' });
+        }),
+        chatBusy: () => answering(),
+        choose: () => {
+            openPage('models');
+            toTab('all', 'video');
+        },
+        setEngine: (e) => setVideoEngine(e),
+    });
+    for (const v of [imageView.el, clipView.el]) {
         const reopen = iconBtn('sidebar', `Show sidebar (${KEY}B)`, () => setCollapsed(false), 'float hidden');
         reopenBtns.push(reopen);
         v.prepend(reopen, h('button', { class: 'icon-btn float-r', type: 'button', title: 'Show or hide the side panel', 'aria-label': 'Show or hide the side panel', onclick: () => panel.toggle(panel.open ? undefined : 'media') }, h('span', { class: 'mirror-x' }, icon('sidebar', 16))));
     }
     const toastEl = h('div', { class: 'toast' });
-    const appEl = h('div', { class: 'app' }, sidebar, chatView, modelsView, jobView, imageView.el, sidebarPeek, toastEl);
+    const appEl = h('div', { class: 'app' }, sidebar, chatView, modelsView, jobView, imageView.el, clipView.el, sidebarPeek, toastEl);
     clear(root);
     root.append(appEl);
     function hudItem(label, val) {
@@ -1297,25 +1721,40 @@ export function runMain(root, ctx, onRescan) {
     }
     const isEmptyChat = () => !current || !current.messages.length;
     function renderTranscript() {
+        if (crew.later(renderTranscript))
+            return;
         const empty = isEmptyChat();
         chatView.classList.toggle('empty-mode', empty);
-        head.classList.toggle('hidden', empty);
+        syncHead();
         expandHero.classList.toggle('hidden', !collapsed);
-        panel.suspend(view === 'chat' ? empty : view !== 'image');
+        panel.suspend(view === 'chat' ? empty : view !== 'image' && view !== 'clip');
         transcript.classList.toggle('hidden', empty);
         hero.classList.toggle('hidden', !empty);
         syncPeek();
+        drawBotHead();
+        if (empty && current?.jobId) {
+            const b = jobs.find((x) => x.id === current.jobId);
+            heroMark.replaceChildren(b ? botAvatar(b.look, maxx.mood(b.id), 76) : logo(48));
+            greetEl.textContent = b ? `Hi, I am ${b.name}` : withName(hello);
+            heroSub.replaceChildren(h('p', { class: 'sub' }, b && ruler(b, cycles) ? `I work in the cycle “${ruler(b, cycles).name}”. Take me out of it to run me alone.` : b?.prompt.trim() || b?.skill ? 'Press Run or ask me something.' : 'I need a job first.'));
+            if (composer.parentElement !== chatView)
+                chatView.append(composer);
+            return;
+        }
+        if (heroMark.firstElementChild?.classList.contains('bf'))
+            heroMark.replaceChildren(logo(48));
         if (empty) {
             const m = model();
             const vid = isVideoChat();
-            const ready = !m || haveModel() || variantsOf(m.id).some((v) => v.status === 'done');
-            greetEl.textContent = vid ? 'What video should we make?' : hello;
+            const here = !!m && (haveModel() || variantsOf(m.id).some((v) => v.status === 'done'));
+            const ready = !m || here || store.load('offerOff', null) === m.id;
+            greetEl.textContent = vid ? 'What video should we make?' : withName(hello);
             chatView.classList.toggle('video-mode', vid);
             heroSub.replaceChildren(vid && ready
-                ? h('p', { class: 'sub' }, `${m ? short(m) : 'The AI'} animates it and saves an MP4 on your ${PC}.`)
+                ? h('div', { class: 'vid-start' }, h('p', { class: 'sub' }, m && here ? `${short(m)} running privately on your ${PC}` : 'Pick a model to start'), engineSeg('qwen', setVideoEngine))
                 : ready
-                    ? h('p', { class: 'sub' }, m ? `${short(m)} · running privately on your ${PC}` : 'Pick a model to start')
-                    : h('div', { class: 'card dl-card' }, h('div', { class: 'dl-title' }, `Download ${m.name} to ${isVideoChat() ? 'make videos' : 'start chatting'}`), h('div', { class: 'dl-sub' }, `It is saved on this ${PC} and checked for integrity before it is used.`), downloadPanel(m.id, { prefer: m.plan?.pack })));
+                    ? h('p', { class: 'sub' }, m && here ? `${short(m)} running privately on your ${PC}` : 'Pick a model to start')
+                    : h('div', { class: 'card dl-card' }, iconBtn('close', 'Close', () => { store.save('offerOff', m.id); renderAll(); }, 'sm dl-close'), h('div', { class: 'dl-title' }, `Download ${m.name} to ${isVideoChat() ? 'make videos' : 'start chatting'}`), h('div', { class: 'dl-sub' }, `It is saved on this ${PC} and checked for integrity before it is used.`), downloadPanel(m.id, { prefer: m.plan?.pack })));
             if (composer.parentElement !== chatView)
                 chatView.append(composer);
             return;
@@ -1333,10 +1772,13 @@ export function runMain(root, ctx, onRescan) {
         if (current.summary && current.summaryUpTo === current.messages.length)
             msgs.append(summaryDivider(current.summary));
         if (active && active.kind === 'chat' && active.chat === current) {
-            const b = msgs.querySelector(`[data-i="${current.messages.indexOf(active.msg)}"]`)?.querySelector('.agent-steps, .md');
+            const b = msgs.querySelector(`[data-i="${current.messages.indexOf(active.msg)}"]`)?.querySelector('.msg-body > .agent-steps, .msg-body > .md');
             if (b) {
                 active.body = b;
                 b.classList.add('streaming');
+                if (active.msg.agent)
+                    renderSteps(b, active.msg, true);
+                scheduleRender();
             }
         }
         transcript.scrollTop = transcript.scrollHeight;
@@ -1443,10 +1885,11 @@ export function runMain(root, ctx, onRescan) {
         panel.playVideo({ path: p, url, name: v?.name ?? fileOf(p), width: v?.width ?? 0, height: v?.height ?? 0, fps: v?.fps ?? 30, duration: v?.duration ?? 0, bytes: v?.bytes, codec: v ? (v.codec === 'vp9' ? 'VP9' : 'H.264') : undefined, audio: v?.audio });
     }
     const openGroups = new Set();
-    const partSig = new WeakMap();
+    const planned = new WeakMap();
+    const HOLD = 900;
+    const FOLD = 380;
     const stepSig = (s) => JSON.stringify(s, (_k, v) => (typeof v === 'string' && v.length > 160 ? `${v.length}:${v.slice(0, 60)}:${v.slice(-60)}` : v));
-    function renderSteps(el, m, live) {
-        const steps = m.steps ?? [];
+    function chunks(list, streamAt) {
         const want = [];
         let run = [];
         let runAt = 0;
@@ -1462,12 +1905,12 @@ export function runMain(root, ctx, onRescan) {
             });
             run = [];
         };
-        steps.forEach((s, i) => {
+        for (const [s, i] of list) {
             if (s.t === 'text') {
-                if (!s.text?.trim())
-                    return;
+                if (!s.text?.trim() || s.hush)
+                    continue;
                 flush();
-                const streaming = live && i === steps.length - 1;
+                const streaming = i === streamAt;
                 const text = s.text;
                 want.push({
                     key: `x${i}`,
@@ -1499,30 +1942,44 @@ export function runMain(root, ctx, onRescan) {
                     runAt = i;
                 run.push(s);
             }
-        });
+        }
         flush();
-        if (live && (!steps.length || steps[steps.length - 1].t === 'tool' && steps[steps.length - 1].status === 'done'))
-            want.push({ key: 'live', sig: '', make: () => h('div', { class: 'md streaming' }) });
-        const old = new Map();
-        for (const c of Array.from(el.children))
-            if (c.dataset.key)
-                old.set(c.dataset.key, c);
-        const parts = want.map((w) => {
-            const prev = old.get(w.key);
-            if (prev && partSig.get(prev) === w.sig)
-                return prev;
-            if (prev && w.patch?.(prev)) {
-                partSig.set(prev, w.sig);
-                return prev;
-            }
-            const n = w.make();
-            n.dataset.key = w.key;
-            partSig.set(n, w.sig);
-            return n;
-        });
-        const cur = Array.from(el.children);
-        if (cur.length !== parts.length || parts.some((p, i) => cur[i] !== p))
-            el.replaceChildren(...parts);
+        return want;
+    }
+    function renderSteps(el, m, live) {
+        const steps = m.steps ?? [];
+        const last = steps[steps.length - 1];
+        const streamAt = live ? steps.length - 1 : -1;
+        const waiting = live && !steps.some((s) => s.status === 'prep' && s.name === 'brief') && (!last || last.hush || last.t === 'tool' && last.status === 'done') ? [{ key: 'live', sig: '', make: () => h('div', { class: 'md streaming' }) }] : [];
+        const all = steps.map((s, i) => [s, i]);
+        let plan = m.plan;
+        if (plan?.asking) {
+            const sketch = plan.turn ?? 0;
+            const said = splitPlan(all.filter(([s]) => s.t === 'text' && s.turn === sketch).map(([s]) => s.text ?? '').join(''));
+            for (const pair of all)
+                if (pair[0].t === 'text' && pair[0].turn === sketch)
+                    pair[0] = { ...pair[0], text: said.lead };
+            plan = said.items.length || last?.hush ? { ...plan, items: said.items } : undefined;
+        }
+        const ended = planned.get(m);
+        if (!plan || !live && (ended === undefined || !plan.items.length)) {
+            settle(el, [...chunks(all, streamAt), ...waiting]);
+            return;
+        }
+        if (live)
+            planned.set(m, 0);
+        let leaves;
+        if (!live) {
+            const since = ended || performance.now();
+            planned.set(m, since);
+            leaves = Math.round((plan.over ? HOLD : 0) - (performance.now() - since));
+            window.setTimeout(() => {
+                planned.delete(m);
+                el.querySelector(':scope > .plan-card')?.remove();
+            }, Math.max(0, leaves + FOLD));
+        }
+        const card = planPart({ state: plan, waits: steps.some((s) => s.status === 'ask' || s.status === 'question'), leaves });
+        settle(el, [...chunks(all, streamAt), ...(plan.over ? waiting : []), card]);
     }
     function summaryDivider(text) {
         const body = h('div', { class: 'md summary-body' });
@@ -1559,12 +2016,13 @@ export function runMain(root, ctx, onRescan) {
         const actions = m.text
             ? h('div', { class: 'msg-actions' }, copyButton(() => m.text), last ? h('button', { class: 'copy-btn', type: 'button', title: 'Write this answer again', onclick: () => regenerate() }, icon('retry', 14), h('span', null, 'Retry')) : null, meta)
             : meta;
-        return h('div', { class: 'msg assistant' }, h('div', { class: 'avatar' }, logo(24)), h('div', { class: 'msg-body' }, h('div', { class: 'think-slot' }, thinkEl(m, false)), body, actions));
+        const bot = botHere();
+        return h('div', { class: 'msg assistant' }, h('div', { class: `avatar ${bot ? 'bot' : ''}` }, bot ? botAvatar(bot.look, 'idle', 30) : logo(24)), h('div', { class: 'msg-body' }, h('div', { class: 'think-slot' }, thinkEl(m, false)), body, actions));
     }
     const SECTIONS = [
+        ['you', 'user', 'Your name'],
         ['about', 'info', 'Version & Updates'],
         ['model', 'memory', 'Model & memory'],
-        ['models', 'layers', 'Models'],
         ['voice', 'mic', 'Voice'],
         ['agent', 'agent', 'Tools'],
         ['privacy', 'lock', 'Privacy & security'],
@@ -1582,6 +2040,78 @@ export function runMain(root, ctx, onRescan) {
         return h('div', { class: 'set-row' }, h('div', { class: 'set-text' }, h('div', { class: 'set-title' }, title), sub ? h('div', { class: 'set-sub' }, sub) : null), control);
     }
     const openTiers = new Set();
+    const variantsAll = () => items().filter((x) => !x.drafter);
+    let page = 'app';
+    let modelTab = 'turbo';
+    const explore = createExplore({
+        actions: (id, vid) => {
+            const m = ctx.plan.models.find((x) => x.id === id) ?? { id, name: id, runs: true };
+            return rowActions(m, vid);
+        },
+        media: (kind, vid) => (kind === 'image' ? imageActs(vid) : clipActs(vid)),
+        vram: () => primaryGpu(ctx.hw)?.vram_gb ?? 0,
+        toast: (t) => toast(t),
+        typing: (on) => {
+            if (view !== 'models' || page !== 'models' || (modelTab !== 'all' && modelTab !== 'search'))
+                return;
+            const next = on ? 'search' : 'all';
+            if (next === modelTab)
+                return;
+            modelTab = next;
+            markTab();
+        },
+    });
+    const ownRow = (s) => {
+        const i = s.info;
+        const m = ctx.plan.models.find((x) => x.id === s.model) ?? { id: s.model, name: i.name, runs: true, moe: i.moe };
+        return h('div', { class: 'card tier-row' }, faceOf(i.maker, 38), h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, i.name), h('span', { class: 'tier-ver' }, bitsOf(s.variant) ? `${bitsOf(s.variant)}-bit` : s.label), kindTag(i.moe)), factRow({ params: sized(i.name, i.params), experts: i.moe && i.experts ? `${i.used} of ${i.experts}` : undefined, context: i.context, thinks: i.thinks, sees: i.sees, size: s.total })), rowActions(m, s.variant));
+    };
+    const importer = createImport({
+        row: ownRow,
+        done: (_, name) => toast(`${name} is ready.`),
+    });
+    const KIND_WORDS = { '': 'Popular', free: 'Uncensored', image: 'Image', video: 'Video' };
+    const allTitle = () => `All Models (${KIND_WORDS[explore.kind]})`;
+    function markTab() {
+        modelsView.querySelectorAll('.set-link[data-tab]').forEach((x) => x.classList.toggle('on', x.dataset.tab === (modelTab === 'all' ? `all${explore.kind}` : modelTab)));
+        const t = modelsView.querySelector('.set-page-title');
+        if (t && (modelTab === 'all' || modelTab === 'search'))
+            t.textContent = modelTab === 'search' ? 'Search Models' : allTitle();
+    }
+    function openPage(p, tab) {
+        if (held(() => openPage(p, tab)))
+            return;
+        page = p;
+        if (tab)
+            modelTab = tab;
+        showView('models');
+        modelsView.querySelector('.set-scroll')?.scrollTo({ top: 0, behavior: 'instant' });
+    }
+    function toTab(t, kind) {
+        modelTab = t;
+        if (kind !== undefined)
+            explore.setKind(kind);
+        renderModels();
+        modelsView.querySelector('.set-scroll')?.scrollTo({ top: 0, behavior: 'instant' });
+        if (t === 'search')
+            explore.focus();
+    }
+    let mediaSeen = '';
+    onDownloads(() => {
+        if (syncOwn()) {
+            renderControls();
+            if (view === 'models' && page === 'models')
+                renderModels();
+        }
+        const now = [chosenImage(), ...imageVariants().filter(imageDone), chosenClip(), ...clipVariants().filter(clipDone)].join('|');
+        if (now === mediaSeen)
+            return;
+        mediaSeen = now;
+        if (view === 'image')
+            imageView.render();
+        if (view === 'clip')
+            clipView.render();
+    });
     function renderModels() {
         const micSlot = h('div', { class: 'mic-slot' }, h('span', { class: 'set-muted' }, 'Looking for microphones…'));
         void microphones().then((mics) => {
@@ -1594,7 +2124,6 @@ export function runMain(root, ctx, onRescan) {
         });
         const g = primaryGpu(ctx.hw);
         const b = ctx.plan.budget;
-        const avail = ctx.plan.models.filter((m) => variantsOf(m.id).length > 0 || downloaded.has(m.id));
         const pcRam = ctx.hw.ram.installed_gb ?? ctx.hw.ram.total_gb;
         const tiers = () => {
             const mine = myTier(pcRam);
@@ -1618,37 +2147,51 @@ export function runMain(root, ctx, onRescan) {
                 if (!m || !vid)
                     return null;
                 const v = variantsOf(id).find((x) => x.variant === vid);
-                const no = v?.status === 'done' ? null : wontFit(id, vid, { ram: pcRam, vram: g?.vram_gb ?? 0 });
-                const fits = !no;
-                return h('div', { class: 'card tier-row' }, h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, m.name), h('span', { class: 'tier-ver' }, v?.label ?? vid)), h('div', { class: 'tier-sub' }, no ?? (v ? `${fmt(v.total / 1e9, 1)} GB${v.status === 'done' ? ' · downloaded' : ' download'}` : ''))), rowActions(m, vid, fits));
-            }), imageRow(t.image), imageRow(zImageOf(t.image))));
+                return v ? turboRow(m, vid) : null;
+            }), ...(t.hub ?? []).map(hubRow), imageRow(t.image)));
         };
-        const zImageOf = (v) => (v === 'dit-q8' ? 'z-dit-q8' : 'z-dit');
+        const turboRow = (m, vid) => {
+            const v = variantsOf(m.id).find((x) => x.variant === vid);
+            const bits = bitsOf(vid);
+            return h('div', { class: 'card tier-row' }, faceOf(faceName(m.id), 38), h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, m.name), bits ? h('span', { class: 'tier-ver' }, `${bits}-bit`) : null, kindTag(m.moe ?? !!factsOf(m.id).experts), fromDrive(m.id, vid, pcRam) ? ssdTag() : null), factRow({ ...factsOf(m.id), size: v?.total })), rowActions(m, vid));
+        };
+        const hubRow = (x) => {
+            const row = h('div', { class: 'card tier-row' });
+            const slot = h('div', { class: 'ex-act' });
+            row.append(faceOf(x.maker, 38), h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, x.name), h('span', { class: 'tier-ver' }, `${bitsOf(x.version)}-bit`), kindTag(false)), factRow({ params: x.params, context: x.context, thinks: true, sees: x.sees, size: x.size })), slot);
+            const get = async () => {
+                slot.replaceChildren(h('span', { class: 'spinner-sm' }));
+                await window.lmx.openRepo(x.repo);
+                const r = await window.lmx.getModel(x.repo, x.version);
+                if (!r.ok)
+                    toast(r.error ?? 'The download could not start.');
+                await refreshDownloads();
+                draw();
+            };
+            let was = '';
+            const draw = () => {
+                const here = variantsOf(hubId(x.repo)).find((v) => v.status !== 'missing');
+                const known = ctx.plan.models.find((y) => y.id === hubId(x.repo));
+                const m = known ?? { id: hubId(x.repo), name: x.name, short: x.name };
+                const now = here ? `${here.variant} ${!!known}` : 'get';
+                if (now === was && !slot.querySelector('.spinner-sm'))
+                    return;
+                was = now;
+                slot.replaceChildren(here ? rowActions(m, here.variant) : h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => void get() }, icon('download', 14), 'Download'));
+            };
+            watch(row, () => { if (!slot.querySelector('.spinner-sm'))
+                draw(); });
+            return row;
+        };
         const imageRow = (v) => {
-            const info = IMAGE_VARIANTS[v];
+            const info = imageKind(v);
+            if (!info)
+                return h('span', null);
             const row = h('div', { class: 'card tier-row' });
             watch(row, () => {
-                const fits = (g?.vram_gb ?? 0) + 0.5 >= info.vram || imageDone(v);
-                const parts = imageParts(v);
                 const total = imageSize(v);
-                const done = imageDone(v);
-                const sel = done && chosenImage() === v;
-                const busy = parts.some(running);
-                const got = parts.reduce((n, p) => n + p.done, 0);
-                const pct = total ? Math.min(100, (100 * got) / total) : 0;
-                const ib = (ic, title, fn) => h('button', { class: 'icon-btn sm2', type: 'button', title, 'aria-label': title, onclick: fn }, icon(ic, 15));
-                const bar = h('div', { class: 'mini-bar' }, h('div', { class: 'mini-fill', style: { width: `${pct.toFixed(1)}%` } }));
-                const acts = h('div', { class: 'row-acts' }, ...(!fits
-                    ? [h('button', { class: 'btn btn-sm btn-ghost', type: 'button', disabled: true }, `Not supported on this ${PC}`)]
-                    : done
-                        ? [sel ? h('span', { class: 'badge accent' }, 'In Image tab') : h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => { setImageVariant(v); renderModels(); imageView.render(); } }, 'Use for images'),
-                            ...(sel ? [] : [ib('trash', 'Delete this image model', () => void window.lmx.download('remove', modelIdOf(v), v))])]
-                        : busy
-                            ? [bar, h('span', { class: 'v-pct' }, `${fmt(pct)}%`), ib('pause', 'Pause', () => parts.forEach((p) => void window.lmx.download('pause', p.model, p.variant)))]
-                            : got > 0
-                                ? [bar, h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => startImageDownload(v) }, 'Resume')]
-                                : [h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => startImageDownload(v) }, icon('download', 14), 'Download')]));
-                row.replaceChildren(h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, modelNameOf(v)), h('span', { class: 'tier-ver' }, `Image generation · ${info.bits}`)), h('div', { class: 'tier-sub' }, !fits ? `Won't fit this ${PC}: needs ${info.vram} GB of graphics memory` : `${fmt(total / 1e9, 1)} GB${done ? ' · downloaded' : ' download'} · makes pictures in the Image tab`)), acts);
+                const acts = imageActs(v);
+                row.replaceChildren(faceOf(info.maker, 38), h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, info.name), h('span', { class: 'tier-ver' }, info.bits), h('span', { class: 'kind plain' }, icon('image', 13), 'Image'), (g?.vram_gb ?? 0) + 0.5 < info.vram ? sharedTag() : null), factRow({ size: total })), acts);
             });
             return row;
         };
@@ -1657,7 +2200,7 @@ export function runMain(root, ctx, onRescan) {
         const vlabel = (id) => variantsOf(id).find((v) => v.variant === variantOf(id))?.label ?? '';
         const clearBtn = h('button', {
             class: `btn btn-sm ${clearArmed ? 'btn-danger' : 'btn-ghost'}`,
-            disabled: !chats.length || !!active,
+            disabled: !chats.length || answering(),
             onclick: () => {
                 if (!clearArmed) {
                     clearArmed = true;
@@ -1675,7 +2218,7 @@ export function runMain(root, ctx, onRescan) {
         }, icon('trash', 14), clearArmed ? `Click again to delete all ${chats.length}` : 'Clear all chats');
         const loadSw = h('button', {
             class: `switch ${lm ? 'on' : ''}`, role: 'switch', 'aria-checked': String(!!lm), type: 'button',
-            disabled: loading || !!active || (!lm && !haveModel()),
+            disabled: loading || answering() || (!lm && !haveModel()),
             title: lm ? 'Unload and free the memory' : 'Load the model now',
             onclick: () => { if (lm)
                 unloadModel();
@@ -1683,23 +2226,69 @@ export function runMain(root, ctx, onRescan) {
                 loadModel(cm.id); },
         }, h('span', { class: 'knob' }));
         const sec = (id, ic, title, ...body) => h('section', { class: 'set-sec', id: `set-${id}`, 'data-sec': id }, h('h3', { class: 'set-h' }, icon(ic, 16), title), ...body);
-        const nav = h('nav', { class: 'set-nav' }, h('button', { class: 'set-back', type: 'button', onclick: () => showView('chat') }, icon('chevron', 14), 'Back to chat'), ...SECTIONS.map(([id, ic, label]) => h('button', {
-            class: `set-link ${section === id ? 'on' : ''}`, type: 'button',
-            onclick: () => {
-                section = id;
-                modelsView.querySelector(`#set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                modelsView.querySelectorAll('.set-link').forEach((x) => x.classList.toggle('on', x === document.activeElement));
-            },
-        }, icon(ic, 15), label)));
+        const tabLink = (id, ic, label, fn) => h('button', { class: `set-link ${ic ? '' : 'sub'}`, 'data-tab': id, type: 'button', onclick: fn }, ic === 'turbo' ? turboMark(20) : ic ? icon(ic, 15) : null, label);
+        const nav = h('nav', { class: 'set-nav' }, h('button', { class: 'set-back', type: 'button', onclick: () => goBack() }, icon('chevron', 14), 'Back'), ...(page === 'models'
+            ? [
+                tabLink('turbo', 'turbo', 'Turbo Models', () => toTab('turbo')),
+                tabLink('every', 'brain', 'All Models', () => toTab('all', '')),
+                tabLink('all', null, 'Popular', () => toTab('all', '')),
+                tabLink('allfree', null, 'Uncensored', () => toTab('all', 'free')),
+                tabLink('allimage', null, 'Image', () => toTab('all', 'image')),
+                tabLink('allvideo', null, 'Video', () => toTab('all', 'video')),
+                tabLink('import', 'folder', 'Import', () => toTab('import')),
+                tabLink('search', 'search', 'Search Models', () => toTab('search')),
+                tabLink('installed', 'download', 'Installed', () => toTab('installed')),
+            ]
+            : SECTIONS.map(([id, ic, label]) => h('button', {
+                class: `set-link ${section === id ? 'on' : ''}`, type: 'button',
+                onclick: () => {
+                    section = id;
+                    modelsView.querySelector(`#set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    modelsView.querySelectorAll('.set-link').forEach((x) => x.classList.toggle('on', x === document.activeElement));
+                },
+            }, icon(ic, 15), label))));
+        const kinds = () => kindsCard(store.load('kindsOpen', true), (on) => store.save('kindsOpen', on));
+        const installed = () => {
+            const here = variantsAll().filter((v) => v.status !== 'missing');
+            const group = (title, rows) => (rows.length ? [h('div', { class: 'm-group' }, title), ...rows] : []);
+            const chatRow = (s) => {
+                const m = ctx.plan.models.find((x) => x.id === s.model) ?? { id: s.model, name: s.info?.name ?? s.model, runs: true, moe: s.info?.moe };
+                return s.info ? ownRow(s) : turboRow(m, s.variant);
+            };
+            const voiceRow = (s) => h('div', { class: 'card tier-row' }, faceOf(faceName(s.model), 38), h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, s.label), h('span', { class: 'kind plain' }, icon(s.model === 'whisper' ? 'mic' : 'sound', 13), s.model === 'whisper' ? 'Voice typing' : 'Narrator')), factRow({ size: s.total })), h('div', { class: 'row-acts' }, h('button', { class: 'icon-btn sm2', type: 'button', title: 'Delete', 'aria-label': `Delete ${s.label}`, onclick: () => void window.lmx.download('remove', s.model, s.variant).then(() => renderModels()) }, icon('trash', 15))));
+            const image = imageVariants().filter((v) => here.some((s) => s.model === imageHome(v) && s.variant === v));
+            const film = clipVariants().filter((v) => here.some((s) => s.model === clipHome(v) && s.variant === v));
+            const voice = here.filter((s) => s.model === 'whisper' || s.model === 'kokoro');
+            const chat = here.filter((s) => !['whisper', 'kokoro', ...CLIP_HOMES, ...IMAGE_HOMES].includes(s.model));
+            const clipLine = (v) => {
+                const k = clipKind(v);
+                const el = h('div', { class: 'card tier-row' });
+                watch(el, () => el.replaceChildren(faceOf(k.maker, 38), h('div', { class: 'tier-main' }, h('div', { class: 'tier-name' }, h('span', null, k.name), h('span', { class: 'tier-ver' }, k.bits), h('span', { class: 'kind plain' }, icon('film', 13), 'Video')), factRow({ size: clipSize(v) })), clipActs(v)));
+                return el;
+            };
+            if (!chat.length && !image.length && !film.length && !voice.length)
+                return [h('div', { class: 'ex-none' }, h('b', null, 'No models yet'), h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => toTab('turbo') }, 'Turbo Models'))];
+            return [
+                ...group('Chat', chat.map(chatRow)),
+                ...group('Image', image.map(imageRow)),
+                ...group('Video', film.map(clipLine)),
+                ...group('Voice', voice.map(voiceRow)),
+                wipeRow(chat.length + image.length + film.length + voice.length),
+            ];
+        };
+        const models = () => {
+            const title = modelTab === 'turbo' ? 'Turbo Models' : modelTab === 'installed' ? 'Installed' : modelTab === 'search' ? 'Search Models' : modelTab === 'import' ? 'Import' : allTitle();
+            return h('div', { class: 'set-content wide' }, h('h2', { class: 'set-page-title' }, modelTab === 'turbo' ? turboMark(38) : null, title), modelTab === 'turbo' ? h('p', { class: 'set-lead' }, 'We tested these models and made our engine extra fast for them. All other models run on our general engine.') : null, ...(modelTab === 'turbo' ? [kinds(), ...tiers()] : modelTab === 'installed' ? installed() : modelTab === 'import' ? [importer] : [explore.el]));
+        };
         const langSel = select([{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }], getLang(), (v) => setLang(v), { cls: 'sel-plain' });
         langSel.dataset.i18n = 'off';
-        const content = h('div', { class: 'set-content' }, h('h2', { class: 'set-page-title' }, 'Settings'), sec('about', 'info', 'Version & Updates', updateRow()), sec('model', 'memory', 'Model & memory', h('div', { class: 'card set-card' }, setRow(lm ? `${lm.name} is loaded` : loading ? 'Loading…' : 'No model loaded', lm ? `${vlabel(lm.id)} · ${ctxLabel(loadedCtx)} context${lm.turbo ? ' · Turbo on' : ''}` : 'Loads automatically when you send a message.', loadSw), h('div', { class: 'mem-grid' }, memBar('RAM', mem.ram_mb, ctx.hw.ram.total_gb, 'Model files and working memory used by the engine'), memBar('Graphics memory', mem.vram_mb, g ? g.vram_gb : null, gpuOff ? `Not used: ${gpuOff}` : 'Model layers and the expert cache on the GPU')), setRow('Maximum speed', maxSpeed ? `On, for every model. Turn it off if your ${PC} gets too loud or hot.` : 'Off: quieter and cooler, but slower, most of all with long prompts.', h('button', {
-            class: `switch ${maxSpeed ? 'on' : ''}`, role: 'switch', 'aria-checked': String(maxSpeed), type: 'button', disabled: !!active,
-            onclick: async () => { const p = await window.lmx.perf({ maxSpeed: !maxSpeed }); maxSpeed = !!p?.maxSpeed; toast(maxSpeed ? 'Maximum speed on. The engine restarted.' : 'Maximum speed off. The engine restarted.'); renderModels(); },
+        const content = page === 'models' ? models() : h('div', { class: 'set-content' }, h('h2', { class: 'set-page-title' }, 'Settings'), sec('you', 'user', 'Your name', h('div', { class: 'card set-card' }, nameRow())), sec('about', 'info', 'Version & Updates', updateRow()), sec('model', 'memory', 'Model & memory', h('div', { class: 'card set-card' }, setRow(lm ? `${lm.name} is loaded` : loading ? 'Loading…' : 'No model loaded', lm ? `${vlabel(lm.id)} · ${ctxLabel(loadedCtx)} context${inTurbo(lm.id) && turboOf(lm.id) ? ' · Turbo on' : ''}` : 'Loads automatically when you send a message.', loadSw), h('div', { class: 'mem-grid' }, memBar('RAM', mem.ram_mb, ctx.hw.ram.total_gb, 'Model files and working memory used by the engine'), memBar('Graphics memory', mem.vram_mb, g ? g.vram_gb : null, gpuOff ? `Not used: ${gpuOff}` : 'Model layers and the expert cache on the GPU')), setRow('Maximum speed', maxSpeed ? `On, for every model. Turn it off if your ${PC} gets too loud or hot.` : 'Off: quieter and cooler, but slower, most of all with long prompts.', h('button', {
+            class: `switch ${maxSpeed ? 'on' : ''}`, role: 'switch', 'aria-checked': String(maxSpeed), type: 'button', 'data-tip': `Turn ${maxSpeed ? 'off' : 'on'}. ${lm ? `${short(lm)} is offloaded and loads again.` : 'The engine restarts.'}`,
+            onclick: () => void setSpeed(),
         }, h('span', { class: 'knob' }))), setRow('Turn the model off when idle', 'Frees all its memory after a quiet period. It reloads on your next message.', select([['0', 'Never'], ['5', 'After 5 min'], ['15', 'After 15 min'], ['30', 'After 30 min'], ['60', 'After 1 hour']].map(([value, label]) => ({ value, label })), String(idleMins()), (v) => {
             store.save('idleMins', Number(v));
             sendIdle();
-        }, { cls: 'sel-plain' })))), sec('models', 'layers', 'Models', ...tiers()), sec('voice', 'mic', 'Voice', h('div', { class: 'card set-card' }, setRow('Voice typing', `Talk instead of typing: the mic button in the chat box turns your speech into text, fully on this ${PC}.`, select([
+        }, { cls: 'sel-plain' })))), sec('voice', 'mic', 'Voice', h('div', { class: 'card set-card' }, setRow('Voice typing', `Talk instead of typing: the mic button in the chat box turns your speech into text, fully on this ${PC}.`, select([
             { value: 'off', label: 'Off' },
             { value: 'base', label: 'Whisper Base', sub: '148 MB · fastest, good for clear speech' },
             { value: 'small', label: 'Whisper Small', sub: '488 MB · more accurate, still quick' },
@@ -1713,20 +2302,23 @@ export function runMain(root, ctx, onRescan) {
         }, { cls: 'sel-plain', width: 300 })), store.load('voice', 'off') !== 'off' ? h('div', { class: 'set-dl' }, downloadPanel('whisper', { variant: store.load('voice', 'off'), removable: true })) : null, setRow('Microphone', 'Which microphone voice typing listens to.', micSlot), setRow('Language', 'Auto-detect works for most speech. Pick your language if it guesses wrong.', select([['auto', 'Auto-detect'], ['en', 'English'], ['es', 'Spanish'], ['de', 'German'], ['fr', 'French'], ['it', 'Italian'], ['pt', 'Portuguese'], ['nl', 'Dutch'], ['pl', 'Polish'], ['ru', 'Russian'], ['uk', 'Ukrainian'], ['sr', 'Serbian'], ['hr', 'Croatian'], ['tr', 'Turkish'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean']].map(([value, label]) => ({ value, label })), store.load('voiceLang', 'auto'), (v) => store.save('voiceLang', v), { cls: 'sel-plain', width: 220 })), voiceSettings(), h('div', { class: 'set-note' }, icon('info', 14), `Press the mic in the chat box to talk, and press it again to stop. Speech is turned into text on this ${PC} and never leaves it.`))), sec('agent', 'agent', 'Tools', h('div', { class: 'card set-card' }, setRow('Let the AI use tools', 'The AI can read and edit files in each chat’s folder, run commands and use the web when a question needs it, and just answers when it does not.', h('button', {
             class: `switch ${toolsOn ? 'on' : ''}`, role: 'switch', 'aria-checked': String(toolsOn), type: 'button',
             onclick: () => { toolsOn = !toolsOn; renderControls(); renderModels(); },
-        }, h('span', { class: 'knob' }))), setRow('Search engine', `Used when the AI searches the web. Searches go from this ${PC} straight to that site.`, select([
+        }, h('span', { class: 'knob' }))), setRow('Search engine', `Used when the AI searches the web. Searches go from this ${PC} straight to that site. If one does not answer, the next one is used.`, select([
+            { value: 'mixed', label: 'Mixed', sub: 'Takes turns between all four' },
+            { value: 'google', label: 'Google' },
             { value: 'duckduckgo', label: 'DuckDuckGo' },
             { value: 'bing', label: 'Bing' },
             { value: 'brave', label: 'Brave Search' },
-        ], agentCfg?.search ?? 'duckduckgo', async (v) => { agentCfg = await window.lmx.agentSettings({ search: v }); }, { cls: 'sel-plain' })), setRow('Research limit', 'How much the AI may search and read online before it has to answer with what it found.', select([
-            { value: 'quick', label: 'Quick · 4 lookups, about 1½ min' },
-            { value: 'balanced', label: 'Balanced · 8 lookups, about 4 min' },
-            { value: 'deep', label: 'Deep · 16 lookups, about 10 min' },
+        ], agentCfg?.search ?? 'mixed', async (v) => { agentCfg = await window.lmx.agentSettings({ search: v }); }, { cls: 'sel-plain' })), setRow('Research limit', 'The most the AI may search and read online before it answers. Also for bots.', select([
+            { value: 'none', label: 'No limit' },
+            { value: 'quick', label: 'Quick · 4 lookups' },
+            { value: 'balanced', label: 'Balanced · 8 lookups' },
+            { value: 'deep', label: 'Deep · 16 lookups' },
         ], research(), (v) => store.save('researchLimit', v), { cls: 'sel-plain', width: 290 })), setRow('Thinking limit', 'The most the AI may think before each answer. Steps that use tools get a shorter limit. Lower is faster.', select([
             { value: 'short', label: 'Short · 1,000 tokens' },
             { value: 'medium', label: 'Medium · 3,000 tokens' },
             { value: 'long', label: 'Long · 12,000 tokens' },
             { value: 'none', label: 'No limit' },
-        ], thinkLimit(), (v) => store.save('thinkLimit', v), { cls: 'sel-plain', width: 290 })))), sec('privacy', 'lock', 'Privacy & security', h('div', { class: 'card set-card' }, setRow('App lock', store.vaultOn() ? 'On. THP Gateway asks for your PIN when it opens. Chats and jobs are stored encrypted (AES-256, key made from your PIN with scrypt). Three wrong PINs erase everything.' : 'Ask for a PIN when THP Gateway opens and keep chats and jobs encrypted on disk. Three wrong PINs erase everything.', h('button', {
+        ], thinkLimit(), (v) => store.save('thinkLimit', v), { cls: 'sel-plain', width: 290 })))), sec('privacy', 'lock', 'Privacy & security', h('div', { class: 'card set-card' }, setRow('App lock', store.vaultOn() ? 'On. THP Gateway asks for your PIN when it opens. Chats and bots are stored encrypted (AES-256, key made from your PIN with scrypt). Three wrong PINs erase everything.' : 'Ask for a PIN when THP Gateway opens and keep chats and jobs encrypted on disk. Three wrong PINs erase everything.', h('button', {
             class: `switch ${store.vaultOn() ? 'on' : ''}`, role: 'switch', 'aria-checked': String(store.vaultOn()), type: 'button',
             onclick: async () => {
                 if (!store.vaultOn()) {
@@ -1758,12 +2350,19 @@ export function runMain(root, ctx, onRescan) {
                 }
                 renderModels();
             },
-        }, h('span', { class: 'knob' }))), store.vaultOn() ? setRow('Lock now', 'Closes your chats until the PIN is entered again.', h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => { store.flushNow(); window.setTimeout(() => void window.lmx.lockNow(), 450); } }, icon('lock', 14), 'Lock')) : null), h('div', { class: 'card set-card danger-card' }, setRow('Panic: erase everything', `Deletes every downloaded model, all chats and jobs, the agent browser profile, settings and caches from this ${PC}, then restarts THP Gateway like new. Files made by AI models in your folders stay.`, h('button', { class: 'btn btn-sm btn-danger', type: 'button', disabled: !!active, onclick: () => void confirmPanic() }, icon('alert', 14), 'Erase everything')))), sec('look', 'palette', 'Appearance', h('div', { class: 'card set-card' }, setRow('Theme', null, select([{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }], themePref() === 'light' ? 'light' : 'dark', (v) => setThemePref(v), { cls: 'sel-plain' })), setRow('Language', 'Choose the language of THP Gateway.', langSel))), sec('chats', 'chats', 'Chats', h('div', { class: 'card set-card' }, setRow(chats.length ? `${chats.length} chat${chats.length === 1 ? '' : 's'} saved on this ${PC}` : 'No saved chats', 'Chats never leave this computer.', clearBtn))), sec('storage', 'folder', 'Storage', h('div', { class: 'card set-card' }, setRow('Model files folder', modelsFolder(), h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: async () => { const err = await chooseFolder(); if (err)
+        }, h('span', { class: 'knob' }))), store.vaultOn() ? setRow('Lock now', 'Closes your chats until the PIN is entered again.', h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => { store.flushNow(); window.setTimeout(() => void window.lmx.lockNow(), 450); } }, icon('lock', 14), 'Lock')) : null), h('div', { class: 'card set-card danger-card' }, setRow('Panic: erase everything', `Deletes every downloaded model, all chats and bots, the agent browser profile, settings and caches from this ${PC}, then restarts THP Gateway like new. Files made by AI models in your folders stay.`, h('button', { class: 'btn btn-sm btn-danger', type: 'button', disabled: answering(), onclick: () => void confirmPanic() }, icon('alert', 14), 'Erase everything')))), sec('look', 'palette', 'Appearance', h('div', { class: 'card set-card' }, setRow('Theme', null, select([{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }], themePref() === 'light' ? 'light' : 'dark', (v) => setThemePref(v), { cls: 'sel-plain' })), setRow('Language', 'Choose the language of THP Gateway.', langSel))), sec('chats', 'chats', 'Chats', h('div', { class: 'card set-card' }, setRow(chats.length ? `${chats.length} chat${chats.length === 1 ? '' : 's'} saved on this ${PC}` : 'No saved chats', 'Chats never leave this computer.', clearBtn))), sec('storage', 'folder', 'Storage', h('div', { class: 'card set-card' }, setRow('Model files folder', modelsFolder(), h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: async () => { const err = await chooseFolder(); if (err)
                 toast(err); renderModels(); } }, 'Change')))), sec('pc', 'cpu', `This ${PC}`, h('div', { class: 'card set-card' }, h('div', { class: 'pc-strip flat' }, pcItem('gpu', g ? g.name : 'No GPU', g ? PC === 'Mac' ? 'Shared memory' : `${fmt(g.vram_gb, 1)} GB` : 'CPU only'), pcItem('ram', `${fmt(ctx.hw.ram.installed_gb ?? ctx.hw.ram.total_gb)} GB RAM`, `${fmt(b.ram_bw_gbs)} GB/s`), pcItem('cpu', ctx.hw.cpu.brand.replace(/\(R\)|\(TM\)|CPU|@.*$/g, '').replace(/\s+/g, ' ').trim(), `${ctx.hw.cpu.physical_cores} cores`)), setRow('Scan again', 'Re-check the hardware after an upgrade or driver update.', h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => onRescan() }, icon('refresh', 14), 'Re-scan')))));
         const scroller = h('div', { class: 'set-scroll' }, content);
         const prevTop = modelsView.querySelector('.set-scroll')?.scrollTop ?? 0;
         modelsView.replaceChildren(h('div', { class: 'set-wrap' }, nav, scroller));
         scroller.scrollTo({ top: prevTop, behavior: 'instant' });
+        renderNav();
+        if (page === 'models') {
+            markTab();
+            if (modelTab === 'all' || modelTab === 'search')
+                explore.show();
+            return;
+        }
         scroller.addEventListener('scroll', () => {
             let cur = SECTIONS[0][0];
             for (const el of Array.from(scroller.querySelectorAll('.set-sec')))
@@ -1775,7 +2374,37 @@ export function runMain(root, ctx, onRescan) {
             }
         });
     }
+    let wipeArmed = false;
+    let wipeTimer;
+    function wipeRow(count) {
+        const list = variantsAll().filter((v) => v.status !== 'missing');
+        if (!list.length)
+            return null;
+        const total = list.reduce((n, v) => n + v.done, 0);
+        return h('div', { class: 'wipe-row' }, h('button', {
+            class: `btn btn-sm ${wipeArmed ? 'btn-danger' : 'btn-ghost'}`, type: 'button', disabled: answering() || loading || !!imageRun,
+            onclick: () => {
+                window.clearTimeout(wipeTimer);
+                if (!wipeArmed) {
+                    wipeArmed = true;
+                    wipeTimer = window.setTimeout(() => { wipeArmed = false; renderModels(); }, 3500);
+                    renderModels();
+                    return;
+                }
+                wipeArmed = false;
+                unloadModel();
+                void (async () => {
+                    for (const v of list)
+                        await window.lmx.download('remove', v.model, v.variant);
+                    toast('All models are deleted. Your other files were not touched.');
+                    renderModels();
+                })();
+                renderModels();
+            },
+        }, icon('trash', 14), wipeArmed ? `Click again to delete ${count} ${count === 1 ? 'model' : 'models'}` : 'Delete All Models', wipeArmed ? null : h('span', { class: 'wipe-size' }, `${fmt(total / 1e9, total < 1e10 ? 1 : 0)} GB`)));
+    }
     function openSettingsAt(id) {
+        page = 'app';
         section = id;
         showView('models');
         requestAnimationFrame(() => modelsView.querySelector(`#set-${id}`)?.scrollIntoView({ block: 'start' }));
@@ -1837,21 +2466,70 @@ export function runMain(root, ctx, onRescan) {
         paintUpdate();
         return h('div', { class: 'card ver' }, h('div', { class: 'ver-row' }, h('div', { class: 'ver-logo' }, logo(46)), h('div', { class: 'ver-main' }, h('div', { class: 'ver-name' }, 'THP Gateway'), num), side), notes, bar);
     }
-    function rowActions(m, vid, fits) {
+    const dropParts = (home, v) => void window.lmx.download('remove', home, v).then(() => renderModels());
+    function clipActs(v) {
+        const parts = clipParts(v);
+        const total = clipSize(v);
+        const done = clipDone(v);
+        const sel = done && chosenClip() === v;
+        const got = parts.reduce((n, p) => n + p.done, 0);
+        const pct = total ? Math.min(100, (100 * got) / total) : 0;
+        const ib = (ic, title, fn) => h('button', { class: 'icon-btn sm2', type: 'button', title, 'aria-label': title, onclick: fn }, icon(ic, 15));
+        const bar = h('div', { class: 'mini-bar' }, h('div', { class: 'mini-fill', style: { width: `${pct.toFixed(1)}%` } }));
+        return h('div', { class: 'row-acts' }, ...(done
+            ? [sel ? h('span', { class: 'badge accent' }, 'In Video tab') : h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => { setClipVariant(v); renderModels(); clipView.render(); } }, 'Use in Video'),
+                h('button', { class: `switch ${clipMode && sel ? 'on' : ''}`, role: 'switch', 'aria-checked': String(clipMode && sel), type: 'button', disabled: loading || answering() || !!imageRun || !!clipRun, title: clipMode && sel ? 'Turn off and free the memory' : 'Turn on now', onclick: () => { if (clipMode && sel)
+                        send({ type: 'unload' });
+                    else {
+                        setClipVariant(v);
+                        send({ type: 'video_load', variant: v });
+                        loadedId = null;
+                    } } }, h('span', { class: 'knob' })),
+                ib('trash', 'Delete this video model', () => void window.lmx.download('remove', clipHome(v), v).then(() => renderModels()))]
+            : parts.some(running)
+                ? [bar, h('span', { class: 'v-pct' }, `${fmt(pct)}%`), ib('pause', 'Pause', () => parts.forEach((p) => void window.lmx.download('pause', p.model, p.variant)))]
+                : parts.some((p) => p.status === 'paused' || p.status === 'error')
+                    ? [bar, h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => startClipDownload(v) }, 'Resume'), ib('trash', 'Delete this download', () => dropParts(clipHome(v), v))]
+                    : [h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => startClipDownload(v) }, icon('download', 14), 'Download')]));
+    }
+    function imageActs(v) {
+        const parts = imageParts(v);
+        const total = imageSize(v);
+        const done = imageDone(v);
+        const sel = done && chosenImage() === v;
+        const busy = parts.some(running);
+        const got = parts.reduce((n, p) => n + p.done, 0);
+        const pct = total ? Math.min(100, (100 * got) / total) : 0;
+        const ib = (ic, title, fn) => h('button', { class: 'icon-btn sm2', type: 'button', title, 'aria-label': title, onclick: fn }, icon(ic, 15));
+        const bar = h('div', { class: 'mini-bar' }, h('div', { class: 'mini-fill', style: { width: `${pct.toFixed(1)}%` } }));
+        return h('div', { class: 'row-acts' }, ...(done
+            ? [sel ? h('span', { class: 'badge accent' }, 'In Image tab') : h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => { setImageVariant(v); renderModels(); imageView.render(); } }, 'Use in Image'),
+                h('button', { class: `switch ${imageMode && sel ? 'on' : ''}`, role: 'switch', 'aria-checked': String(imageMode && sel), type: 'button', disabled: loading || answering() || !!imageRun || !!clipRun, title: imageMode && sel ? 'Turn off and free the memory' : 'Turn on now', onclick: () => { if (imageMode && sel)
+                        send({ type: 'unload' });
+                    else {
+                        setImageVariant(v);
+                        send({ type: 'image_load', model: imageHome(v), variant: v });
+                        loadedId = null;
+                    } } }, h('span', { class: 'knob' })),
+                ib('trash', 'Delete this image model', () => void window.lmx.download('remove', imageHome(v), v).then(() => renderModels()))]
+            : busy
+                ? [bar, h('span', { class: 'v-pct' }, `${fmt(pct)}%`), ib('pause', 'Pause', () => parts.forEach((p) => void window.lmx.download('pause', p.model, p.variant)))]
+                : parts.some((p) => p.status === 'paused' || p.status === 'error')
+                    ? [bar, h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => startImageDownload(v) }, 'Resume'), ib('trash', 'Delete this download', () => dropParts(imageHome(v), v))]
+                    : [h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => startImageDownload(v) }, icon('download', 14), 'Download')]));
+    }
+    function rowActions(m, vid) {
         const el = h('div', { class: 'row-acts' });
         let armed = false;
         let timer;
         const render = () => {
-            if (!fits) {
-                el.replaceChildren(h('button', { class: 'btn btn-sm btn-ghost', type: 'button', disabled: true }, `Not supported on this ${PC}`), h('button', { class: 'icon-btn sm2', type: 'button', title: `Re-scan this ${PC}`, onclick: () => onRescan() }, icon('refresh', 15)));
-                return;
-            }
             const s = variantsOf(m.id).find((x) => x.variant === vid);
             if (!s) {
                 el.replaceChildren(h('span', { class: 'set-muted' }, 'Not available'));
                 return;
             }
-            const act = (a) => void window.lmx.download(a, s.model, s.variant);
+            const act = (a) => void window.lmx.download(a, s.model, s.variant).then(() => { if (a === 'remove' && view === 'models')
+                renderModels(); });
             const ib = (ic, title, fn, cls = '') => h('button', { class: `icon-btn sm2 ${cls}`, type: 'button', title, 'aria-label': title, onclick: fn }, icon(ic, 15));
             const pct = s.total > 0 ? Math.min(100, (100 * s.done) / s.total) : 0;
             const bar = () => h('div', { class: 'mini-bar', title: s.error ?? `${fmt(pct)}%` }, h('div', { class: 'mini-fill', style: { width: `${pct.toFixed(1)}%` } }));
@@ -1863,23 +2541,28 @@ export function runMain(root, ctx, onRescan) {
                 el.replaceChildren(bar(), h('span', { class: 'v-pct' }, s.status === 'downloading' ? `${fmt(pct)}%` : s.status === 'preparing' ? 'Getting ready…' : 'Checking…'), ib('pause', 'Pause', () => act('pause')));
                 return;
             }
+            if (s.own && s.status === 'error') {
+                el.replaceChildren(h('span', { class: 'v-room', title: s.error ?? '' }, 'File not found'), h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => void pickModel(undefined, m.id).then((r) => { if (r && 'error' in r)
+                        toast(r.error); }) }, icon('folder', 14), 'Find it'), ib('trash', 'Remove from the list', () => act('remove')));
+                return;
+            }
             if (s.status === 'paused' || s.status === 'error') {
                 const what = s.status === 'error' && s.room ? h('span', { class: 'v-room', title: s.error ?? '' }, `Needs ${fmt(Math.ceil(s.room.need / 1e9))} GB free, you have ${fmt(Math.floor(s.room.free / 1e9))} GB`) : s.status === 'error' && !s.done ? h('span', { class: 'v-room', title: s.error ?? '' }, 'Download stopped') : bar();
-                el.replaceChildren(what, h('button', { class: 'btn btn-sm btn-primary', type: 'button', title: s.error ?? '', onclick: () => act('start') }, s.status === 'error' ? 'Retry' : 'Resume'));
+                el.replaceChildren(what, h('button', { class: 'btn btn-sm btn-primary', type: 'button', title: s.error ?? '', onclick: () => act('start') }, s.status === 'error' ? 'Retry' : 'Resume'), ib('trash', 'Delete this download', () => act('remove')));
                 return;
             }
             const sel = model()?.id === m.id && variantOf(m.id) === vid;
-            const on = loadedId === m.id && loadedVariant === vid;
+            const on = isOn(m.id, vid);
             const pickThis = () => {
                 store.save(`variant.${m.id}`, vid);
                 selectModel(m.id);
             };
-            el.replaceChildren(sel ? h('span', { class: 'badge accent' }, 'In chat') : h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => { pickThis(); renderModels(); } }, 'Use in chat'), h('button', { class: `switch ${on ? 'on' : ''}`, role: 'switch', 'aria-checked': String(on), type: 'button', disabled: loading || !!active, title: on ? 'Turn off and free the memory' : 'Turn on now', onclick: () => { if (on)
-                    unloadModel();
+            el.replaceChildren(sel ? h('span', { class: 'badge accent' }, 'In chat') : h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => { pickThis(); renderModels(); } }, 'Use in chat'), h('button', { class: `switch ${on ? 'on' : ''}`, role: 'switch', 'aria-checked': String(on), type: 'button', disabled: loading || answering(), title: on ? 'Turn off and free the memory' : 'Turn on now', onclick: () => { if (on)
+                    unloadModel(m.id);
                 else {
                     pickThis();
                     loadModel(m.id);
-                } } }, h('span', { class: 'knob' })), ib('folder', `Show in folder · ${s.dir}`, () => void window.lmx.reveal(s.model, s.variant)), ib('trash', armed ? 'Click again to delete these files' : 'Delete files', () => {
+                } } }, h('span', { class: 'knob' })), ib('folder', `Show in folder · ${s.dir}`, () => void window.lmx.reveal(s.model, s.variant)), ib('trash', s.own ? (armed ? 'Click again to remove it' : 'Remove from the list. Your file stays.') : armed ? 'Click again to delete these files' : 'Delete files', () => {
                 if (!armed) {
                     armed = true;
                     window.clearTimeout(timer);
@@ -1889,7 +2572,7 @@ export function runMain(root, ctx, onRescan) {
                 }
                 armed = false;
                 if (on)
-                    unloadModel();
+                    unloadModel(m.id);
                 act('remove');
             }, armed ? 'danger' : ''));
         };
@@ -1902,6 +2585,11 @@ export function runMain(root, ctx, onRescan) {
         modelsView.classList.toggle('hidden', v !== 'models');
         jobView.classList.toggle('hidden', v !== 'job');
         imageView.el.classList.toggle('hidden', v !== 'image');
+        clipView.el.classList.toggle('hidden', v !== 'clip');
+        if (v === 'clip') {
+            clipView.render();
+            clipView.focus();
+        }
         if (v === 'job')
             renderJobView();
         if (v === 'image') {
@@ -1912,14 +2600,18 @@ export function runMain(root, ctx, onRescan) {
             send({ type: 'memory' });
             renderModels();
         }
-        else if (v !== 'image')
+        else if (v !== 'image' && v !== 'clip')
             input.focus();
         renderNav();
         renderChatList();
-        panel.suspend(v === 'chat' ? isEmptyChat() : v !== 'image');
+        panel.suspend(v === 'chat' ? isEmptyChat() : v !== 'image' && v !== 'clip');
         syncPeek();
     }
     function renderAll() {
+        if (crew.later(renderAll))
+            return;
+        face();
+        syncBrowser();
         renderNav();
         renderControls();
         renderCompactBar();
@@ -1932,6 +2624,8 @@ export function runMain(root, ctx, onRescan) {
         panel.render();
     }
     function openChat(c) {
+        if (held(() => openChat(c)))
+            return;
         appEl.classList.remove('rail-open');
         current = c;
         if (c.video && panel.open && panel.tab === 'media') {
@@ -1939,7 +2633,7 @@ export function runMain(root, ctx, onRescan) {
             if (latest && panel.video?.path !== latest.path)
                 void mediaUrl(latest.path).then((url) => url && panel.playVideo({ ...latest, url, codec: latest.codec === 'vp9' ? 'VP9' : 'H.264' }, false));
         }
-        if (c.model && c.model !== ctx.modelId && ctx.plan.models.some((m) => m.id === c.model)) {
+        if (!c.jobId && c.model && c.model !== ctx.modelId && ctx.plan.models.some((m) => m.id === c.model)) {
             ctx.modelId = c.model;
             store.save('model', c.model);
         }
@@ -1950,6 +2644,9 @@ export function runMain(root, ctx, onRescan) {
         input.focus();
     }
     function syncHud() {
+        if (crew.later(syncHud))
+            return;
+        face();
         if (active && active.chat === current) {
             hudTtft.textContent = active.ttftText ?? '…';
             hudRate.textContent = active.rateText ?? '…';
@@ -2022,7 +2719,7 @@ export function runMain(root, ctx, onRescan) {
             toast(`No microphone was found on this ${PC}. Plug one in to use THP Pilot (Voice).`);
             return;
         }
-        if (active || imageRun) {
+        if (answering() || imageRun) {
             toast('Wait for the current answer to finish first.');
             return;
         }
@@ -2079,6 +2776,10 @@ export function runMain(root, ctx, onRescan) {
     }
     function newVideo() {
         current = null;
+        if (videoEngine === 'h3') {
+            newClip();
+            return;
+        }
         if (view !== 'chat')
             showView('chat');
         syncHud();
@@ -2093,8 +2794,11 @@ export function runMain(root, ctx, onRescan) {
             store.remove('chats');
     }
     function ensureChat(firstText) {
-        if (current)
+        if (current) {
+            if (current.jobId && !chats.includes(current))
+                chats.unshift(current);
             return current;
+        }
         const now = Date.now();
         const title = firstText.slice(0, 60) + (firstText.length > 60 ? '…' : '');
         const c = isVideoChat() && videoDraft
@@ -2130,7 +2834,7 @@ export function runMain(root, ctx, onRescan) {
     }
     input.addEventListener('input', () => {
         const m = model();
-        if (m && haveModel() && !loadedId && !loading && !active && input.value.trim().length >= 2)
+        if (m && haveModel() && !loadedId && !loading && !answering() && input.value.trim().length >= 2)
             loadModel(m.id);
     });
     input.addEventListener('keydown', (e) => {
@@ -2139,7 +2843,7 @@ export function runMain(root, ctx, onRescan) {
             void submit();
         }
     });
-    sendBtn.addEventListener('click', () => (active ? stop() : void submit()));
+    sendBtn.addEventListener('click', () => (writingHere() ? stop() : void submit()));
     document.addEventListener('keydown', (e) => {
         if ((PC === 'Mac' ? e.metaKey : e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
             e.preventDefault();
@@ -2153,11 +2857,14 @@ export function runMain(root, ctx, onRescan) {
             closePicker();
         }
     });
-    function setBusy(busy) {
+    const writingHere = () => !!active && (!active.chat || active.chat === current);
+    function drawSend() {
+        const busy = writingHere();
+        if (sendBtn.classList.contains('busy') === busy)
+            return;
         sendBtn.replaceChildren(icon(busy ? 'stop' : 'send', 18));
         sendBtn.classList.toggle('busy', busy);
         sendBtn.dataset.tip = busy ? 'Stop' : 'Send (Enter)';
-        renderControls();
     }
     async function submit() {
         const text = input.value.trim();
@@ -2167,8 +2874,9 @@ export function runMain(root, ctx, onRescan) {
             toast('Still reading your files…');
             return;
         }
-        if (active) {
-            toast(active.chat?.jobId ? 'A job is running. Wait for it, or press stop.' : 'The AI is still answering. Wait for it, or press stop.');
+        face();
+        if (active || current?.jobId && busyBot(current.jobId)) {
+            toast('The AI is still answering. Wait for it, or press stop.');
             return;
         }
         if (imageRun) {
@@ -2177,14 +2885,14 @@ export function runMain(root, ctx, onRescan) {
         }
         const m = model();
         if (!m || !haveModel()) {
-            toast(`Download ${short(m)} first — open Settings → Models to get it.`);
+            toast(`Download ${short(m)} first — open Models to get it.`);
             return;
         }
         if (isPcChat()) {
             const q = pcModel();
             if (!(await pcAllowed(false)))
                 return;
-            if (!q || !downloaded.has(q.id)) {
+            if (!q || !isHere(q.id)) {
                 toast('THP Pilot needs Qwen 4. Download it in Settings → Models first.');
                 return;
             }
@@ -2206,11 +2914,22 @@ export function runMain(root, ctx, onRescan) {
             }
             videoDraft = { id: cid, folder: ws };
         }
+        if (sees() && pending.some((f) => f.kind === 'image' && !f.error)) {
+            const eyes = eyesOf(m.id);
+            if (eyes && eyes.status !== 'done') {
+                const on = running(eyes);
+                if (!on)
+                    void window.lmx.download('start', eyes.model, eyes.variant);
+                toast(on ? `Vision is still downloading: ${Math.floor((100 * eyes.done) / Math.max(1, eyes.total))}%` : `Vision is downloading first (${sizeWord(eyes.total)}). Send your picture again when it is done.`);
+                return;
+            }
+        }
         if (!isVideoChat() && !isPcChat() && chatTools() && m.tools !== false && !folderOf()) {
             toast('Choose a folder for the AI to work in first.');
             if (!(await pickFolder()))
                 return;
         }
+        userAt = Date.now();
         const files = pending;
         const chat = ensureChat(text || files.map((f) => f.name).join(', '));
         chat.messages.push(files.length ? { role: 'user', text, files } : { role: 'user', text });
@@ -2255,15 +2974,16 @@ export function runMain(root, ctx, onRescan) {
         const out = [];
         if (chat.summary)
             out.push({ role: 'system', content: summaryNote(chat.summary, chat.summaryAsk, chat.tools ?? toolsOn) }, ...(chat.summaryKeep ?? []));
+        const asked = (x, content) => (x.ask ? `${content}\n\n${x.ask}` : content);
         for (const x of chat.messages.slice(from, upTo)) {
             if (x.role === 'assistant' && x.agent && x.steps?.length)
                 out.push(...agentHistory(x.steps, x.text, x.notes));
             else if (x.role === 'user' && x.files?.length) {
                 const fm = forModel(x.text, x.files, sees(), chat.tools ?? toolsOn);
-                out.push(fm.images.length ? { role: 'user', content: fm.content, images: fm.images } : { role: 'user', content: fm.content });
+                out.push(fm.images.length ? { role: 'user', content: asked(x, fm.content), images: fm.images } : { role: 'user', content: asked(x, fm.content) });
             }
             else if (x.text || x.role === 'user')
-                out.push({ role: x.role, content: x.text });
+                out.push({ role: x.role, content: x.role === 'user' ? asked(x, x.text) : x.text });
         }
         return out;
     }
@@ -2273,7 +2993,7 @@ export function runMain(root, ctx, onRescan) {
         return chat?.video && !canVideo(m) ? videoModel() ?? m : m;
     };
     const pcRun = (chat, m) => !chat.video && !!(chat.pc ?? pcOn) && hasQwen4() && /^qwen4/i.test(m.id);
-    const roomFor = (chat, m) => (chat.video ? Math.max(contextLen(), Math.min(VIDEO_MIN_CTX, ctxMax())) : pcRun(chat, m) ? Math.max(contextLen(), Math.min(PC_MIN_CTX, ctxMax())) : contextLen());
+    const roomFor = (chat, m) => (chat.video ? Math.max(contextLen(), Math.min(VIDEO_MIN_CTX, ctxMax())) : pcRun(chat, m) ? Math.max(contextLen(), Math.min(PC_MIN_CTX, ctxMax())) : Math.min(chat.ctx ?? store.load('context', 32768), m.context_max ?? 32768));
     function requestFor(chat, m, id, list, opts) {
         const usePc = pcRun(chat, m);
         const useTools = usePc || ((opts.tools ?? chat.tools ?? toolsOn) && m.tools !== false);
@@ -2282,11 +3002,13 @@ export function runMain(root, ctx, onRescan) {
             messages.unshift({ role: 'system', content: videoNote(chat) });
         if (opts.skill?.note)
             messages.unshift({ role: 'system', content: opts.skill.note });
+        if (opts.note && !usePc)
+            messages.unshift({ role: 'system', content: opts.note });
         const used = chat.messages.some((x) => x.steps?.some((s) => s.t === 'tool' && s.name));
         return {
             type: 'generate', id, chat: chat.id, messages, effort: opts.thinking !== undefined ? (opts.thinking ? 'high' : 'off') : effort, model: m.id, context: roomFor(chat, m), variant: variantOf(m.id) ?? undefined, turbo: turboOf(m.id),
             think_limit: THINK[thinkLimit()], plain: !useTools, ...(opts.wrap ? { summary: true, max_tokens: 500 } : {}),
-            agent: usePc ? { workspace: agentCfg?.workspace, pc: true } : useTools ? { workspace: chat.folder ?? agentCfg?.workspace, allow: chat.allow ?? [], bypass: (opts.perm ?? permMode) === 'bypass', research: RESEARCH[research()], video: !!chat.video, skills: opts.skill?.dirs ?? [], used } : undefined,
+            agent: usePc ? { workspace: agentCfg?.workspace, pc: true, quiet: !!chat.jobId } : useTools ? { workspace: chat.folder ?? agentCfg?.workspace, allow: chat.allow ?? [], bypass: (opts.perm ?? permMode) === 'bypass', research: RESEARCH[research()], video: !!chat.video, bot: botRun?.chat === chat, browser: chat.jobId, skills: opts.skill?.dirs ?? [], used } : undefined,
         };
     }
     function crowded(chat, m) {
@@ -2298,21 +3020,36 @@ export function runMain(root, ctx, onRescan) {
         return chat.ctxUsed + extra * 0.3 > room - Math.min(room / 6, 1800) - Math.max(600, room * 0.08);
     }
     function run(chat, opts = {}) {
-        const m = modelFor(opts, chat);
-        if (!m || !downloaded.has(m.id))
+        const bot = chat.jobId ? jobs.find((b) => b.id === chat.jobId) : undefined;
+        if (bot)
+            opts = { thinking: bot.thinking, perm: 'bypass', tools: true, model: botModel(bot)?.id, ...opts };
+        if (bot && opts.note === undefined) {
+            const own = botRun?.chat === chat;
+            const baton = own && cycleRun?.baton ? cycleRun.baton : undefined;
+            void (bot.skill ? window.lmx.skillRaw(bot.skill) : Promise.resolve(null)).then(crew.mine((skill) => {
+                if (!active && (!own || botRun?.chat === chat))
+                    run(chat, { ...opts, note: botNote(bot, skill, baton) });
+            }));
             return;
+        }
+        const m = modelFor(opts, chat);
+        if (!m || !isHere(m.id)) {
+            if (botRun?.chat === chat)
+                jobFinished(chat, { role: 'assistant', text: 'The model is not on this ' + PC + ' any more.' }, 'error');
+            return;
+        }
         if (chat.skills?.length && !opts.skill && !chat.video && !chat.jobId && !(chat.pc ?? pcOn)) {
-            void skillMenu.use(chat.skills, (opts.tools ?? chat.tools ?? toolsOn) && m.tools !== false).then((skill) => {
+            void skillMenu.use(chat.skills, (opts.tools ?? chat.tools ?? toolsOn) && m.tools !== false).then(crew.mine((skill) => {
                 if (skill.left.length)
                     toast(`${skill.left.join(', ')} ${skill.left.length === 1 ? 'is' : 'are'} too long for this chat's context, so the AI did not get ${skill.left.length === 1 ? 'it' : 'them'}. Turn tools on or pick a bigger context.`);
                 if (!active)
                     run(chat, { ...opts, skill });
-            });
+            }));
             return;
         }
         const refs = chat.messages.flatMap((x) => x.files ?? []);
         if (filesMissing(refs)) {
-            void prefetch(refs).then(() => run(chat, opts));
+            void prefetch(refs).then(crew.mine(() => run(chat, opts)));
             return;
         }
         if (!opts.hops && crowded(chat, m) && compact(chat, 'answer', opts))
@@ -2325,6 +3062,11 @@ export function runMain(root, ctx, onRescan) {
             chat.vlen = chat.vlen ?? store.load('videoLength', '5');
             chat.voice = chat.voice ?? store.load('videoVoice', 'off');
             chat.vsound = chat.vsound ?? store.load('videoSound', 'on');
+            const wish = videoWish([...chat.messages].reverse().find((x) => x.role === 'user')?.text ?? '');
+            chat.vfmt = wish.fmt ?? chat.vfmt;
+            chat.vlen = wish.len ?? chat.vlen;
+            if (chat === current && (wish.fmt || wish.len))
+                renderControls();
             void window.lmx.videoPrefs({ fmt: chat.vfmt, len: chat.vlen, sound: chat.vsound, voice: voiceReady() ? chat.voice : 'off' });
         }
         const reply = useTools ? { role: 'assistant', text: '', agent: true, steps: [], at: Date.now() } : { role: 'assistant', text: '', at: Date.now() };
@@ -2349,11 +3091,11 @@ export function runMain(root, ctx, onRescan) {
             renderChatList();
         syncHud();
         pausing(true);
-        setBusy(true);
+        renderControls();
         const name = !chat.named && !chat.jobId && !opts.hops && chat.messages.filter((x) => x.role === 'user').length === 1;
         if (name)
             naming.set(id, chat);
-        whenFree(() => send({ ...requestFor(chat, m, id, historyFor(chat, chat.messages.indexOf(reply)), opts), fold: !usePc, ...(name ? { name } : {}) }), id);
+        whenFree(crew.mine(() => send({ ...requestFor(chat, m, id, historyFor(chat, chat.messages.indexOf(reply)), opts), fold: !usePc, ...(name ? { name } : {}) })), id);
     }
     function goOn(chat, msg, opts) {
         const m = modelFor(opts, chat);
@@ -2389,10 +3131,34 @@ export function runMain(root, ctx, onRescan) {
             return;
         }
         settleSkills(a.msg);
+        if (m.type === 'plan_ask') {
+            const list = a.chat?.messages ?? [];
+            const mine = [...list].reverse().find((x) => x.role === 'user');
+            if (mine)
+                mine.ask = m.note;
+            if (m.plan) {
+                a.msg.plan = { items: [], at: 0, asking: true, turn: a.turn };
+                scheduleRender();
+            }
+            return;
+        }
+        if (m.type === 'muse') {
+            a.msg.muse = true;
+            if (m.plan)
+                a.msg.plan = { items: [], at: 0, asking: true, turn: a.turn };
+            scheduleRender();
+            return;
+        }
+        if (m.type === 'plan') {
+            const at = Number(m.at) || 0;
+            a.msg.plan = moved(a.msg.plan, m.items ?? [], at, !!m.over, a.turn);
+            scheduleRender();
+            return;
+        }
         if (m.type === 'tool_prep') {
             countTokens(Number(m.count) || 0);
             if (m.state === 'start')
-                st.push({ t: 'tool', turn: a.turn, status: 'prep' });
+                st.push({ t: 'tool', turn: a.turn, status: 'prep', ...(m.name ? { name: m.name } : {}) });
             else if (m.state === 'progress') {
                 const p = [...st].reverse().find((s) => s.status === 'prep');
                 if (p) {
@@ -2419,6 +3185,8 @@ export function runMain(root, ctx, onRescan) {
                 s.status = 'ask';
                 s.preview = m.preview;
                 s.sticky = m.sticky !== false;
+                if (botRun && botRun.chat === a.chat)
+                    tellUser(botRun.bot, `May I do this? ${stepTitle(s)}`, true);
             }
         }
         else if (m.type === 'tool_start') {
@@ -2432,10 +3200,15 @@ export function runMain(root, ctx, onRescan) {
                 s.status = 'question';
                 s.question = m.question;
                 s.fingerprint = m.fingerprint ?? '';
+                if (botRun && botRun.chat === a.chat)
+                    tellUser(botRun.bot, String(m.question ?? ''), true);
             }
         }
         else if (m.type === 'tool_result') {
             const s = find();
+            const mine = s?.name === 'browser' && /^(open|newtab)$/i.test(s.args?.action ?? '') && /^(file:|(https?:\/\/)?(localhost|127\.0\.0\.1)\b)|\.html?$/i.test(s.args?.url ?? '');
+            if (m.ok && mine && a.chat === current && !a.chat?.jobId && view === 'chat')
+                panel.show('browser');
             if (s)
                 Object.assign(s, { status: m.denied ? 'denied' : m.ok ? 'done' : 'error', title: m.title, detail: m.detail, model: m.model, path: m.path ?? s.path ?? undefined, added: m.added, removed: m.removed, ms: m.ms, pct: undefined });
             renderTasks();
@@ -2488,13 +3261,24 @@ export function runMain(root, ctx, onRescan) {
                 a.msg.steps = st.filter((s) => s.status !== 'prep');
             if (m.retry) {
                 const said = st.filter((s) => s.t === 'text' && s.turn === a.turn).map((s) => s.text ?? '').join('');
-                a.msg.steps = (a.msg.steps ?? []).filter((s) => s.t !== 'text' || s.turn !== a.turn);
-                if (said && a.msg.text.endsWith(said))
+                if (!m.keep)
+                    a.msg.steps = (a.msg.steps ?? []).filter((s) => s.t !== 'text' || s.turn !== a.turn);
+                if (!m.keep && said && a.msg.text.endsWith(said))
                     a.msg.text = a.msg.text.slice(0, -said.length);
                 if (typeof m.note === 'string')
                     (a.msg.notes ??= []).push({ turn: a.turn, said: said.trim(), note: m.note });
+                if (m.keep && said) {
+                    const lead = splitPlan(said).lead || (a.msg.plan?.items.length ? '' : said.trim());
+                    const own = (a.msg.steps ?? []).filter((s) => s.t === 'text' && s.turn === a.turn);
+                    own.forEach((s, i) => { s.text = i ? '' : lead; });
+                    if (a.msg.text.endsWith(said))
+                        a.msg.text = `${a.msg.text.slice(0, -said.length)}${lead}\n\n`;
+                }
             }
             a.turn += 1;
+            a.msg.muse = undefined;
+            if (a.msg.plan?.asking)
+                a.msg.plan = undefined;
             a.lastAt = undefined;
         }
         scheduleRender();
@@ -2513,7 +3297,7 @@ export function runMain(root, ctx, onRescan) {
                 const tools = toolSteps(m);
                 if (!tools.length)
                     return;
-                const live = active?.msg === m;
+                const live = crew.find((s) => s.active?.msg === m)?.s.active;
                 const at = m.at ?? c.updated;
                 if (!live && at < cleared)
                     return;
@@ -2531,7 +3315,7 @@ export function runMain(root, ctx, onRescan) {
                     diff: s.kind === 'edit' && !!s.detail?.trim() && s.status !== 'error',
                 }));
                 out.push({
-                    id: live ? active.id : `${c.id}:${i}`,
+                    id: live ? live.id : `${c.id}:${i}`,
                     title: prompt.split('\n')[0].slice(0, 120),
                     kind: 'agent',
                     started: at,
@@ -2554,7 +3338,9 @@ export function runMain(root, ctx, onRescan) {
         return out.sort((a, b) => b.started - a.started).slice(0, 40);
     }
     function renderTasks() {
-        const running = (active && active.msg.steps && toolSteps(active.msg).length ? 1 : 0) + Array.from(tasks.values()).filter((t) => t.state === 'running').length;
+        if (crew.later(renderTasks))
+            return;
+        const running = crew.all().filter((x) => x.s.active?.msg.steps && toolSteps(x.s.active.msg).length).length + Array.from(tasks.values()).filter((t) => t.state === 'running').length;
         tasksBtn.classList.toggle('live', running > 0);
         tasksBtn.classList.toggle('on', panel.open);
         if (tasksBtn.dataset.running !== String(running)) {
@@ -2694,8 +3480,11 @@ export function runMain(root, ctx, onRescan) {
         stopTask: (t) => {
             if (t.kind === 'shell')
                 send({ type: 'task_stop', id: t.id, task: t.id });
-            else if (active?.id === t.id)
-                stop();
+            else {
+                const x = crew.find((s) => s.active?.id === t.id);
+                if (x)
+                    crew.within(x, stop);
+            }
         },
         openChat: (id, idx) => {
             const c = chats.find((x) => x.id === id);
@@ -2766,123 +3555,295 @@ export function runMain(root, ctx, onRescan) {
                     send({ type: 'task_output', id: t.id, task: t.id });
     }, 1500);
     let jobStarting = false;
+    let offBy = 0;
     function isJobRunning(j) {
-        return (!!active && active.chat?.jobId === j.id) || imageRun?.jobId === j.id;
+        return !!crew.find((s) => s.active?.chat?.jobId === j.id) || imageRun?.jobId === j.id;
     }
-    function createJob() {
-        const j = newJob(newId('j'), draftFolder, permMode);
-        jobs.unshift(j);
-        saveJobs();
-        openJob(j);
-    }
-    function openJob(j) {
-        currentJob = j;
-        appEl.classList.remove('rail-open');
-        showView('job');
-        renderChatList();
-    }
-    const jobDeps = {
-        save: () => saveJobs(),
-        remove: (j) => {
-            jobs = jobs.filter((x) => x !== j);
-            saveJobs();
-            currentJob = null;
-            showView('chat');
-            renderChatList();
-            toast(`Deleted “${j.name}”. Its past runs stay in your chats.`);
-        },
-        runNow: (j) => {
-            if (runJob(j))
-                return;
-            if (active || loading || imageRun)
-                toast('The AI is busy right now. The job can run when it is free.');
-            else if ((j.kind ?? 'agent') === 'image')
-                toast('Download the image model in the Image tab first.');
-            else
-                toast('Download the model first.');
-        },
-        stop: (j) => {
-            if (imageRun?.jobId === j.id)
-                send({ type: 'image_stop', id: imageRun.id });
-            else if (isJobRunning(j))
-                stop();
-        },
-        pickFolder: () => window.lmx.chooseWorkspace(),
-        openRun: (id) => {
-            if (id.startsWith('img:')) {
-                const it = images.find((x) => x.id === id.slice(4));
-                if (it) {
-                    setSideMode('image');
-                    openImage(it);
-                }
-                return;
-            }
-            const c = chats.find((x) => x.id === id);
-            if (c)
-                openChat(c);
-        },
-        runs: (j) => j.runs
-            .map((id) => {
-            if (id.startsWith('img:')) {
-                const it = images.find((x) => x.id === id.slice(4));
-                return it ? { id, title: it.prompt, when: it.created, status: 'done' } : null;
-            }
-            const c = chats.find((x) => x.id === id);
-            if (!c)
-                return null;
-            const last = c.messages.find((x) => x.role === 'assistant');
-            return { id: c.id, title: c.title, when: c.created, status: active?.chat === c ? 'running' : !last ? 'error' : last.text.startsWith('⚠') ? 'error' : last.cancelled ? 'stopped' : 'done' };
-        })
-            .filter((r) => !!r),
-        running: (j) => isJobRunning(j),
-        busy: () => !!active || loading || !!imageRun || jobStarting,
-        sizes: SIZES,
-        imageReady: () => imageReady(),
-        openMedia: (k) => void window.lmx.openMediaDir(k),
-        mic: dictation(() => {
-            const j = currentJob;
-            const box = () => (j && j === currentJob ? jobView.querySelector('.jb-prompt') : null);
-            return (text) => {
-                if (!j || !jobs.includes(j))
-                    return;
-                const at = box();
-                if (at)
-                    insertText(at, text);
-                j.prompt = at ? at.value : `${j.prompt.trimEnd()} ${text}`.trim();
-                const pos = at?.selectionStart ?? 0;
-                jobDeps.save();
-                renderJobView();
-                renderJobList();
-                const now = box();
-                now?.focus();
-                now?.setSelectionRange(pos, pos);
-            };
+    const work = () => [
+        ...crew.all().filter((x) => x.s.botRun || x.s.cycleRun).map(({ s }) => {
+            const step = s.active?.msg.steps?.filter((t) => t.t === 'tool').pop();
+            const asks = step?.status === 'question' || step?.status === 'ask';
+            const fresh = !!s.active && s.active.promptTokens === undefined;
+            return { bot: s.botRun?.bot.id ?? null, cycle: s.cycleRun?.cycle.id ?? null, step: s.cycleRun?.step ?? -1, asks, doing: !s.botRun ? '' : asks ? 'Needs your answer' : s.active?.waits ? 'Waits for the other model' : fresh && loading ? 'Loading the model' : step && step.status !== 'done' ? stepTitle(step) : s.active?.msg.text ? 'Writing the report' : 'Thinking' };
         }),
+        ...(imageRun?.jobId ? [{ bot: imageRun.jobId, cycle: null, step: -1, asks: false, doing: 'Making an image' }] : []),
+    ];
+    const DOING = { browser: 'Browsing', read: 'Reading', write: 'Writing a file', edit: 'Editing a file', find: 'Searching files', shell: 'Running a command', ask: 'Writing a question', video: 'Making a video', computer: 'Using your PC' };
+    const stepTitle = (s) => String(s.title ?? s.label ?? DOING[s.name ?? ''] ?? 'Working').slice(0, 48);
+    const botChat = (b) => {
+        const had = chats.find((c) => c.jobId === b.id);
+        if (had)
+            return had;
+        const now = Date.now();
+        return { id: newId('c'), title: b.name, named: true, created: now, updated: now, messages: [], folder: b.folder, jobId: b.id, tools: true };
     };
-    function renderJobView() {
-        if (!currentJob || !jobs.includes(currentJob)) {
-            jobView.replaceChildren(h('div', { class: 'jb-empty' }, h('div', { class: 'iv-empty' }, logo(48), h('h1', { class: 'greet' }, 'Agent Jobs'), h('p', { class: 'sub' }, 'Tasks the AI does on its own, on your schedule.'), h('button', { class: 'btn btn-primary', type: 'button', onclick: () => createJob() }, icon('plus', 14), 'New job'))));
+    const wipeBot = (b) => {
+        const old = chats.filter((c) => c.jobId === b.id);
+        if (!old.length)
             return;
-        }
-        const scroll = jobView.scrollTop;
-        jobView.replaceChildren(jobPage(currentJob, jobDeps, () => {
-            renderJobView();
-            renderJobList();
-        }));
-        jobView.scrollTop = scroll;
+        dropFiles(old.flatMap((c) => c.messages.flatMap((x) => x.files ?? [])));
+        chats = chats.filter((c) => c.jobId !== b.id);
+        if (current && old.includes(current))
+            current = null;
+    };
+    const maxx = createMaxxBot({
+        bots: () => jobs,
+        cycles: () => cycles,
+        work,
+        save: () => {
+            saveJobs();
+            store.save('cycles', cycles);
+        },
+        blankBot: () => newBot(newId('j'), null, jobs, jobModel('agent')?.id),
+        blankCycle: () => newCycle(newId('y'), cycles),
+        putBot,
+        putCycle,
+        removeBot: (b) => {
+            if (busyBot(b.id))
+                stopWork(b.id);
+            wipeBot(b);
+            void window.lmx.browserDrop(b.id);
+            jobs = jobs.filter((x) => x !== b);
+            for (const c of cycles)
+                c.steps = c.steps.filter((s) => s.bot !== b.id);
+            saveJobs();
+            store.save('cycles', cycles);
+            persist();
+            toast(`${b.name} is gone. Files in its folder stay.`);
+        },
+        removeCycle: (c) => {
+            if (crew.find((s) => s.cycleRun?.cycle === c))
+                stopWork(c.id);
+            cycles = cycles.filter((x) => x !== c);
+            store.save('cycles', cycles);
+        },
+        run: (b) => {
+            if (startBot(b))
+                openBot(b);
+        },
+        runCycle: (c) => startCycle(c),
+        stop: (id) => stopWork(id),
+        openChat: (b) => openBot(b),
+        pickFolder: () => window.lmx.chooseWorkspace(),
+        models: () => ctx.plan.models.filter((m) => m.runs !== false && isHere(m.id)),
+        modelFor: (b) => botModel(b),
+        makerOf: (id) => makerOf(id),
+        contexts: (m) => CTX_STEPS.filter((s) => s >= 8192 && s <= (m?.context_max ?? 32768)),
+        saveSkill: async (id, text) => {
+            const r = await window.lmx.skillSave(id, text);
+            if (r?.error)
+                toast(r.error);
+            return r?.skill ?? null;
+        },
+        skills: async () => (await window.lmx.skills()) ?? [],
+        importSkill: async (file) => {
+            const p = file ? [file] : await window.lmx.skillPick();
+            if (!p?.length)
+                return null;
+            const r = await window.lmx.skillImport(p[0]);
+            if (r?.error)
+                toast(r.error);
+            return r?.skill ?? null;
+        },
+        skillText: async (id) => (await window.lmx.skillRaw(id)) ?? null,
+        mic: (put) => dictation(() => put),
+        getModel: () => openPage('models', 'turbo'),
+        toast: (x) => toast(x),
+        show: () => {
+            current = null;
+            showView('job');
+        },
+        changed: () => {
+            if (sideMode === 'jobs' && view === 'chat' && maxx.page.at !== 'home')
+                showView('job');
+            if (sideMode === 'jobs')
+                renderJobList();
+            drawBotHead();
+        },
+    });
+    jobView.replaceChildren(maxx.el);
+    function openBot(b) {
+        if (held(() => openBot(b)))
+            return;
+        appEl.classList.remove('rail-open');
+        current = botChat(b);
+        showView('chat');
+        syncHud();
+        renderAll();
+        input.focus();
     }
+    function renderJobView() {
+        maxx.el.classList.remove('hidden');
+        maxx.render();
+    }
+    function drawBotHead() {
+        const b = current?.jobId ? jobs.find((x) => x.id === current.jobId) ?? null : null;
+        botHead.classList.toggle('hidden', !b);
+        chatView.classList.toggle('bot-mode', !!b);
+        if (!b)
+            return;
+        const running = busyBot(b.id);
+        const ready = running || !!b.prompt.trim() || !!b.skill;
+        const sig = `${ready}|${b.id}|${b.name}|${b.label}|${JSON.stringify(b.look)}|${running}`;
+        if (botHead.dataset.sig !== sig) {
+            botHead.dataset.sig = sig;
+            botHead.replaceChildren(botAvatar(b.look, maxx.mood(b.id), 46), h('div', { class: 'bh-text' }, h('b', null, b.name), h('span', { class: 'bh-status' }, maxx.status(b))), h('span', { class: 'mb-gap' }), h('button', { class: 'icon-btn', type: 'button', 'data-tip': 'Browser', 'aria-label': 'Browser', onclick: () => (panel.open && panel.tab === 'browser' ? panel.toggle() : panel.show('browser')) }, icon('globe', 16)), h('button', { class: 'icon-btn', type: 'button', 'data-tip': 'Settings', 'aria-label': 'Settings', onclick: () => { maxx.open(b.id); showView('job'); } }, icon('gear', 16)), ...(!running && ruler(b, cycles) ? [] : [h('button', { class: `mb-go ${running ? 'on' : ''}`, type: 'button', 'data-tip': running ? 'Stop' : 'Run', 'aria-label': running ? 'Stop' : 'Run', onclick: () => { if (running)
+                        stopWork(b.id);
+                    else if (!ready) {
+                        maxx.open(b.id);
+                        showView('job');
+                    }
+                    else if (startBot(b))
+                        openBot(b); } }, icon(running ? 'stop' : 'play', 15))]));
+        }
+        else {
+            const s = botHead.querySelector('.bh-status');
+            if (s)
+                s.textContent = maxx.status(b);
+        }
+    }
+    window.setInterval(() => {
+        if (current?.jobId && view === 'chat')
+            drawBotHead();
+    }, 1500);
     function jobModel(kind) {
-        const usable = (x) => !!x && x.runs !== false && x.tools !== false && downloaded.has(x.id) && (kind !== 'video' || canVideo(x));
+        const usable = (x) => !!x && x.runs !== false && x.tools !== false && isHere(x.id) && (kind !== 'video' || canVideo(x));
         const cur = pickedModel();
         if (usable(cur))
             return cur;
         const all = ctx.plan.models.filter(usable);
         return all.find((x) => /qwen/i.test(x.id)) ?? all[0] ?? null;
     }
-    function runJob(j) {
-        if (active || loading || imageRun || jobStarting || !j.prompt.trim())
+    function botModel(b) {
+        const own = b.model ? ctx.plan.models.find((x) => x.id === b.model && isHere(x.id)) : null;
+        return own ?? jobModel(b.kind ?? 'agent');
+    }
+    const freeNow = () => !crew.find((s) => !!(s.active || s.botRun || s.cycleRun)) && !loading && !imageRun && !jobStarting && !closing;
+    const canStart = () => !imageRun && !clipRun && !jobStarting && !closing;
+    const remember = () => {
+        if (!crew.find((s) => !!(s.botRun || s.cycleRun)))
+            before = new Set(loadedAll.map((x) => x.id));
+    };
+    function startBot(b) {
+        const boss = ruler(b, cycles);
+        if (boss) {
+            toast(`${b.name} works in “${boss.name}”. Take it out of that cycle to run it alone.`);
             return false;
+        }
+        if (!b.prompt.trim() && !b.skill) {
+            toast(`${b.name} has no job yet. Describe it first.`);
+            maxx.open(b.id);
+            showView('job');
+            return false;
+        }
+        if (busyBot(b.id)) {
+            toast(`${b.name} is already working.`);
+            return false;
+        }
+        if (!canStart()) {
+            toast('The AI is busy right now. Run the bot when it is free.');
+            return false;
+        }
+        if (!botModel(b)) {
+            toast('Download a model in Settings first.');
+            return false;
+        }
+        remember();
+        return crew.fresh(() => runJob(b));
+    }
+    function startCycle(c) {
+        c.steps = c.steps.filter((s) => jobs.some((b) => b.id === s.bot));
+        if (!c.steps.length) {
+            toast('Put at least one bot in this cycle.');
+            return false;
+        }
+        if (crew.find((s) => s.cycleRun?.cycle.id === c.id)) {
+            toast(`${c.name} is already working.`);
+            return false;
+        }
+        if (!canStart()) {
+            toast('The AI is busy right now. Run the cycle when it is free.');
+            return false;
+        }
+        remember();
+        c.lastRun = Date.now();
+        c.count += 1;
+        const first = jobs.find((b) => b.id === c.steps[0].bot);
+        const ok = crew.fresh(() => {
+            cycleRun = { cycle: c, step: 0 };
+            store.save('cycles', cycles);
+            if (busyBot(first.id))
+                nextUp(first, 700);
+            else if (!runJob(first)) {
+                endCycle('error');
+                return false;
+            }
+            return true;
+        });
+        maxx.render();
+        renderJobList();
+        return ok;
+    }
+    function nextUp(b, ms) {
+        const at = cycleRun;
+        const go = crew.mine(() => {
+            if (!cycleRun || cycleRun !== at)
+                return;
+            if (busyBot(b.id) || !canStart()) {
+                window.setTimeout(go, 700);
+                return;
+            }
+            if (!runJob(b)) {
+                endCycle('error');
+                offload();
+            }
+            renderChatList();
+            if (view === 'job')
+                renderJobView();
+        });
+        window.setTimeout(go, ms);
+    }
+    function endCycle(status) {
+        if (!cycleRun)
+            return;
+        cycleRun.cycle.lastEnd = Date.now();
+        cycleRun.cycle.lastStatus = status;
+        cycleRun = null;
+        store.save('cycles', cycles);
+    }
+    function stopWork(id) {
+        if (imageRun?.jobId === id)
+            send({ type: 'image_stop', id: imageRun.id });
+        const x = crew.find((s) => s.botRun?.bot.id === id || s.cycleRun?.cycle.id === id);
+        if (x) {
+            crew.within(x, () => {
+                endCycle('stopped');
+                if (active)
+                    stop();
+                else if (botRun)
+                    jobFinished(botRun.chat, { role: 'assistant', text: '' }, 'stopped');
+            });
+        }
+        maxx.render();
+        renderJobList();
+    }
+    function offload() {
+        if (crew.find((s) => !!(s.active || s.botRun || s.cycleRun)))
+            return;
+        const mine = loadedAll.filter((x) => !before.has(x.id));
+        if (mine.length)
+            offBy = Date.now();
+        for (const x of mine)
+            unloadModel(x.id);
+        const back = [...before].find((id) => !loadedAll.some((x) => x.id === id) && isHere(id));
+        if (back)
+            window.setTimeout(() => whenFree(() => { if (freeNow() && !loadedId)
+                loadModel(back); }), 300);
+    }
+    function runJob(j) {
         const kind = j.kind ?? 'agent';
+        if (active || botRun || (kind === 'image' && !freeNow()) || (!j.prompt.trim() && !j.skill))
+            return false;
         const now = Date.now();
         if (kind === 'image') {
             if (!imageReady())
@@ -2900,17 +3861,23 @@ export function runMain(root, ctx, onRescan) {
             });
             return true;
         }
-        const m = jobModel(kind);
+        const m = botModel(j);
         if (!m)
             return false;
-        const stamp = new Date(now).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-        const chat = { id: newId('c'), title: `${j.name} · ${stamp}`, created: now, updated: now, model: m.id, messages: [{ role: 'user', text: j.prompt }], folder: kind === 'video' ? undefined : j.folder ?? draftFolder ?? undefined, jobId: j.id, tools: true, video: kind === 'video' || undefined, ...(kind === 'video' ? { vfmt: j.vfmt ?? 'tiktok', vlen: j.vlen ?? '5', vsound: j.vsound ?? 'on', voice: j.voice ?? 'off' } : {}) };
+        const watching = view === 'chat' && current?.jobId === j.id;
+        wipeBot(j);
+        const stamp = new Date(now).toLocaleString(undefined, { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        const ask = kind === 'video' ? j.prompt : `Do your job now. It is ${stamp}.`;
+        const chat = { id: newId('c'), title: j.name, named: true, created: now, updated: now, model: m.id, ctx: j.context, pc: false, messages: [{ role: 'user', text: ask }], folder: kind === 'video' ? undefined : j.folder ?? draftFolder ?? undefined, jobId: j.id, tools: true, video: kind === 'video' || undefined, ...(kind === 'video' ? { vfmt: j.vfmt ?? 'tiktok', vlen: j.vlen ?? '5', vsound: j.vsound ?? 'on', voice: j.voice ?? 'off' } : {}) };
         j.lastRun = now;
         j.count += 1;
-        j.runs = [chat.id, ...j.runs].slice(0, 100);
+        j.runs = [];
         saveJobs();
         const start = () => {
+            botRun = { bot: j, chat };
             chats.unshift(chat);
+            if (watching)
+                current = chat;
             persist();
             void window.lmx.keepAwake(true);
             run(chat, { thinking: j.thinking, perm: j.perm, tools: true, model: m.id });
@@ -2923,7 +3890,7 @@ export function runMain(root, ctx, onRescan) {
             return true;
         }
         jobStarting = true;
-        void window.lmx.videoWorkspace(chat.id).then((ws) => {
+        void window.lmx.videoWorkspace(chat.id).then(crew.mine((ws) => {
             jobStarting = false;
             if (!ws || active || loading || imageRun) {
                 j.lastStatus = 'error';
@@ -2934,59 +3901,214 @@ export function runMain(root, ctx, onRescan) {
             }
             chat.folder = ws;
             start();
-        });
+        }));
         return true;
     }
     function jobFinished(chat, msg, status) {
-        void window.lmx.keepAwake(false);
-        const j = jobs.find((x) => x.id === chat.jobId);
-        if (!j)
+        if (!answering())
+            void window.lmx.keepAwake(false);
+        const open = asking.find((a) => a.chat === chat);
+        if (!botRun && open && status !== 'stopped') {
+            const bot = jobs.find((x) => x.id === chat.jobId);
+            if (bot && !cycleRun) {
+                botRun = { bot, chat };
+                cycleRun = open.run;
+            }
+            asking = asking.filter((a) => a !== open);
+        }
+        const mine = botRun?.chat === chat;
+        if (!mine)
             return;
+        botRun = null;
+        const j = jobs.find((x) => x.id === chat.jobId);
+        if (!j) {
+            endCycle('stopped');
+            offload();
+            return;
+        }
+        const list = msg.steps ?? [];
+        const tail = list.slice(list.map((s) => s.t).lastIndexOf('tool') + 1).filter((s) => s.t === 'text' && s.text?.trim());
+        const said = (tail.length ? tail[tail.length - 1].text : msg.text).trim();
+        const asks = status === 'done' ? questionIn(said) : null;
         j.lastEnd = Date.now();
-        j.lastStatus = status;
+        j.lastStatus = asks ? 'ask' : status;
+        if (status === 'done' && !asks && said)
+            j.last = said.slice(0, 4000);
         saveJobs();
-        if (status !== 'stopped' && (document.hidden || current !== chat)) {
-            try {
-                const n = new Notification(status === 'done' ? `${j.name} is ready` : `${j.name} failed`, { body: msg.text.replace(/[#*`>|_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160) || 'Open THP Gateway to see the result.' });
-                n.onclick = () => {
-                    window.focus();
-                    openChat(chat);
-                };
+        if (asks) {
+            const tidy = (t) => t.replace(/^(\W*)QUESTION:\s*/im, '$1');
+            msg.text = tidy(msg.text);
+            for (const s of msg.steps ?? [])
+                if (s.t === 'text' && s.text)
+                    s.text = tidy(s.text);
+            asking = [...asking.filter((a) => a.chat !== chat), { chat, run: cycleRun }];
+            if (cycleRun) {
+                cycleRun.cycle.lastStatus = 'ask';
+                cycleRun.cycle.lastEnd = Date.now();
+                cycleRun = null;
+                store.save('cycles', cycles);
             }
-            catch {
-            }
+            persist();
+            offload();
+            tellUser(j, asks, true);
+            renderChatList();
+            if (view === 'job')
+                renderJobView();
+            else if (current === chat)
+                renderTranscript();
+            return;
+        }
+        const run = cycleRun;
+        const next = run && status === 'done' ? run.cycle.steps[run.step + 1] : undefined;
+        const nextBot = next ? jobs.find((b) => b.id === next.bot) : undefined;
+        if (run && next && nextBot) {
+            const files = [...new Set((msg.steps ?? []).filter((s) => s.t === 'tool' && s.status === 'done' && s.kind === 'edit' && s.path).map((s) => String(s.path)))];
+            cycleRun = { cycle: run.cycle, step: run.step + 1, baton: { from: j.name, message: run.cycle.steps[run.step].pass, result: said, files, earlier: run.baton ? [...(run.baton.earlier ?? []), { from: run.baton.from, result: run.baton.result, files: run.baton.files }] : [] } };
+            nextUp(nextBot, 400);
+        }
+        else {
+            if (run)
+                endCycle(status);
+            offload();
+            if (status !== 'stopped')
+                tellUser(j, status === 'done' ? said || 'The job is done.' : `${run ? `The cycle "${run.cycle.name}" stopped here. ` : ''}${j.name} could not finish. ${said.replace(/^⚠\s*/, '').slice(0, 400)}`.trim());
         }
         renderChatList();
         if (view === 'job')
             renderJobView();
     }
+    function tellUser(b, text, ask = false) {
+        if (b.alert === 'screen') {
+            void window.lmx.alert({ id: b.id, name: b.name, label: b.label ?? '', look: b.look, text, ask });
+            return;
+        }
+        try {
+            const n = new Notification(ask ? `${b.name} needs an answer` : b.name, { body: text.replace(/[#*`>|_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 240) });
+            n.onclick = () => {
+                window.focus();
+                sideMode = 'jobs';
+                openBot(b);
+            };
+        }
+        catch {
+        }
+    }
     let lastBusy = Date.now();
     let primedFor = '';
     window.setInterval(() => {
-        if (active || loading || closing) {
+        if (answering() || loading || closing) {
             lastBusy = Date.now();
             return;
         }
         const video = sideMode === 'video';
-        const key = `${loadedId}|${effort}|${video}`;
-        if ((!toolsOn && !video) || !loadedId || (video && !/^qwen/i.test(loadedId)) || primedFor === key || Date.now() - lastBusy < 8000 || document.activeElement === input && input.value.trim())
+        const plain = !toolsOn && !video;
+        const key = `${loadedId}|${effort}|${video}|${plain}`;
+        if (!loadedId || (video && !/^qwen/i.test(loadedId)) || primedFor === key || Date.now() - lastBusy < 8000 || document.activeElement === input && input.value.trim())
             return;
         primedFor = key;
-        send({ type: 'prime', effort, video });
+        send({ type: 'prime', effort, video, plain });
     }, 2000);
+    const QUIET = 2 * 60_000;
+    const inUse = () => (!!active && !active.chat?.jobId) || Date.now() - userAt < QUIET || (view === 'chat' && !current?.jobId && !!input.value.trim());
+    const liveBox = h('div', { class: 'bot-live hidden' });
+    const liveText = h('button', { class: 'bot-live-text', type: 'button' });
+    const liveBtn = h('button', { class: 'bot-live-btn', type: 'button' });
+    const liveFace = h('span', { class: 'bot-live-face' });
+    liveBox.append(liveFace, liveText, liveBtn);
+    document.querySelector('.status-pill')?.before(liveBox);
+    liveClean = () => liveBox.remove();
+    let liveSig = '';
+    function drawLive() {
+        const list = work().filter((x) => x.bot);
+        const w = list.find((x) => x.asks) ?? list[0];
+        const many = list.length;
+        const now = Date.now();
+        const cyc = cycles.find((c) => c.id === w?.cycle);
+        const b = jobs.find((x) => x.id === w?.bot);
+        let sig = '';
+        let text = '';
+        if (b) {
+            sig = `work|${b.id}|${cyc?.id ?? ''}|${many}`;
+            const does = w?.asks ? 'needs your answer' : 'is working';
+            text = many > 1 && !w?.asks ? `${many} bots are working` : cyc ? `${cyc.name}: ${b.name} ${does}` : `${b.name} ${does}`;
+        }
+        const next = b ? undefined : [...cycles.filter((c) => c.steps.length), ...jobs.filter((j) => (j.prompt.trim() || j.skill) && !ruler(j, cycles))]
+            .map((x) => ({ x, n: maxx.nextOf(x) }))
+            .filter((x) => x.n !== null && x.n - now < 60_000)
+            .sort((p, q) => p.n - q.n)[0];
+        if (next) {
+            sig = `next|${next.x.id}`;
+            text = next.n <= now ? `${next.x.name} waits until you are done` : `${next.x.name} starts in ${Math.max(1, Math.round((next.n - now) / 1000))} s`;
+        }
+        liveBox.classList.toggle('hidden', !sig);
+        if (liveText.textContent !== text)
+            liveText.textContent = text;
+        if (sig === liveSig)
+            return;
+        liveSig = sig;
+        if (!sig)
+            return;
+        const who = b ?? jobs.find((x) => x.id === (next && 'steps' in next.x ? next.x.steps[0]?.bot : next?.x.id));
+        liveFace.replaceChildren(who ? botAvatar(who.look, b ? 'work' : 'soon', 20) : '');
+        liveText.onclick = () => {
+            if (!who)
+                return;
+            if (many > 1 && !work().some((x) => x.bot === who.id && x.asks)) {
+                setSideMode('jobs');
+                return;
+            }
+            sideMode = 'jobs';
+            openBot(who);
+        };
+        liveBtn.replaceChildren(icon(b ? 'stop' : 'close', 13));
+        liveBtn.title = b ? (many > 1 ? 'Stop all' : 'Stop') : 'Skip this time';
+        liveBtn.setAttribute('aria-label', liveBtn.title);
+        liveBtn.onclick = () => {
+            if (b)
+                for (const x of work())
+                    stopWork(x.cycle ?? x.bot);
+            else if (next) {
+                next.x.since = Math.max(next.n, Date.now());
+                saveJobs();
+                store.save('cycles', cycles);
+                maxx.render();
+            }
+            drawLive();
+        };
+    }
+    window.setInterval(drawLive, 1000);
+    let ruled = new Set();
     function tickJobs() {
-        if (!active && !loading && !closing) {
+        const now = new Set(jobs.filter((b) => ruler(b, cycles)).map((b) => b.id));
+        const free = jobs.filter((b) => ruled.has(b.id) && !now.has(b.id));
+        if (free.length) {
+            for (const b of free)
+                b.since = Date.now();
+            store.save('jobs', jobs);
+        }
+        ruled = now;
+        if (canStart() && !inUse()) {
             const now = Date.now();
-            for (const j of jobs) {
-                const n = nextRun(j, false, now);
-                if (n !== null && n <= now && runJob(j))
-                    break;
+            const due = (x) => {
+                const n = nextRun({ ...x, prompt: 'x' }, false, now);
+                return n !== null && n <= now;
+            };
+            for (const c of cycles)
+                if (c.steps.length > 0 && due(c) && canStart() && !crew.find((s) => s.cycleRun?.cycle.id === c.id))
+                    startCycle(c);
+            for (const b of jobs) {
+                if (!(b.prompt.trim() || b.skill) || ruled.has(b.id) || !due(b) || !canStart() || busyBot(b.id) || !botModel(b))
+                    continue;
+                remember();
+                crew.fresh(() => runJob(b));
             }
         }
+    }
+    window.setInterval(tickJobs, 1000);
+    window.setInterval(() => {
         if (sideMode === 'jobs')
             renderJobList();
-    }
-    window.setInterval(tickJobs, 15_000);
+    }, 3000);
     function paceOf(id) {
         const p = store.load('pace', {})[id];
         return { read: p?.read || 60, write: p?.write || 10 };
@@ -2999,18 +4121,18 @@ export function runMain(root, ctx, onRescan) {
         all[id] = { read: blend(all[id]?.read, now.read), write: blend(all[id]?.write, now.write) };
         store.save('pace', all);
     }
-    let reading = null;
     function timeReading(m) {
+        const a = active;
         if (m.type === 'gen_start')
-            reading = { at: performance.now(), n: (Number(m.prompt_tokens) || 0) - (Number(m.prefilled_tokens) || 0) };
-        else if (reading && (m.type === 'tokens' || m.type === 'tool_prep')) {
-            const secs = (performance.now() - reading.at) / 1000;
-            if (reading.n >= 300 && secs > 0.05)
-                learnPace(loadedId, { read: reading.n / secs });
-            reading = null;
+            a.reading = { at: performance.now(), n: (Number(m.prompt_tokens) || 0) - (Number(m.prefilled_tokens) || 0) };
+        else if (a.reading && (m.type === 'tokens' || m.type === 'tool_prep')) {
+            const secs = (performance.now() - a.reading.at) / 1000;
+            if (a.reading.n >= 300 && secs > 0.05)
+                learnPace(loadedId, { read: a.reading.n / secs });
+            a.reading = undefined;
         }
         else if (m.type === 'done' || m.type === 'error') {
-            reading = null;
+            a.reading = undefined;
             if (!m.cancelled && m.stats?.tokens >= 20 && m.stats.tok_s > 0)
                 learnPace(loadedId, { write: m.stats.tok_s });
         }
@@ -3022,8 +4144,12 @@ export function runMain(root, ctx, onRescan) {
         send({ type: 'cancel', id: active.id });
     }
     window.setInterval(() => {
-        if (active?.kind === 'compact' && !loading && performance.now() - active.sentAt > (active.fold?.ms ?? 90_000))
-            hurry('notes');
+        for (const x of crew.all()) {
+            crew.within(x, () => {
+                if (active?.kind === 'compact' && !loading && performance.now() - active.sentAt > (active.fold?.ms ?? 90_000))
+                    hurry('notes');
+            });
+        }
     }, 1000);
     function compact(chat, then, opts = {}, tries = 0) {
         const m = modelFor(opts, chat);
@@ -3044,7 +4170,7 @@ export function runMain(root, ctx, onRescan) {
         active = { id, msg, body: h('div', null), sentAt: performance.now(), firstAt: null, tokens: 0, thinkAt: null, kind: 'compact', fold: { upTo, keep, ask, rate, tries, opts, then, most: plan.most, ms: plan.ms }, turn: 0, chat };
         if (loadedId !== m.id)
             loading = true;
-        setBusy(true);
+        renderControls();
         renderAll();
         const q = requestFor(chat, m, id, [...(whole ? list : digest(list, plan.notes)), { role: 'user', content: COMPACT_ASK }], opts);
         whenFree(() => send(pcRun(chat, m) ? { ...q, agent: undefined, effort: 'off', max_tokens: out, summary: true } : { ...q, max_tokens: out, summary: true }), id);
@@ -3162,6 +4288,8 @@ export function runMain(root, ctx, onRescan) {
         document.addEventListener('mousedown', ctxOutside, true);
     });
     function renderCompactBar() {
+        if (crew.later(renderCompactBar))
+            return;
         const c = current;
         const compacting = active?.kind === 'compact' && active.chat === c;
         const used = c?.ctxUsed ?? 0;
@@ -3217,7 +4345,10 @@ export function runMain(root, ctx, onRescan) {
         if (last && last.t === 'text' && last.turn === turn)
             last.text = (last.text ?? '') + text;
         else
-            st.push({ t: 'text', turn, text });
+            st.push({ t: 'text', turn, text, ...(msg.muse ? { hush: true } : {}) });
+        const film = msg.muse ? st.find((s) => s.status === 'prep' && s.name === 'brief') : undefined;
+        if (film)
+            film.chars = (film.chars ?? 0) + text.length;
     }
     function dropText(msg, turn) {
         const at = msg.agent ? (msg.steps ?? []).findIndex((s) => s.t === 'text' && s.turn === turn) : -1;
@@ -3250,7 +4381,6 @@ export function runMain(root, ctx, onRescan) {
     const thinkShown = new WeakMap();
     const WAIT_MS = 2000;
     store.onSaveFailed(() => toast('Your chats could not be saved. Check the free space on this drive.'));
-    const pause = { since: 0, from: 0, read: 0, total: 0, again: false };
     const FIX_MS = 1600;
     let fixUntil = 0;
     const waitFill = h('span', { class: 'wait-fill' });
@@ -3260,10 +4390,12 @@ export function runMain(root, ctx, onRescan) {
         pause.since = on ? performance.now() : 0;
         pause.from = pause.read = pause.total = 0;
         pause.again = false;
-        if (!on)
+        if (!on && !crew.aside())
             waitBox.remove();
     }
     function drawWait() {
+        if (crew.aside())
+            return;
         const a = active;
         const took = pause.since ? performance.now() - pause.since : 0;
         const host = a?.body.parentElement;
@@ -3279,7 +4411,8 @@ export function runMain(root, ctx, onRescan) {
         const reading = size > 0 && done < size;
         const m = modelFor(a.opts ?? {}, a.chat);
         const n = (x) => (x >= 1000 ? `${fmt(x / 1000, 1)}K` : fmt(x));
-        const what = loading ? `Loading ${m ? short(m) : 'the model'}` : fixing || (pause.again && isDeep(m?.id)) ? 'Fixing itself' : pause.again ? 'Rewriting the last part' : reading ? `Reading ${n(done)} of ${n(size)} tokens` : pause.total ? 'Starting the answer' : 'Preparing';
+        const others = a.waits ? work().filter((w) => w.bot).map((w) => jobs.find((b) => b.id === w.bot)?.name).filter(Boolean) : [];
+        const what = a.waits ? (others.length ? `Runs when ${others.join(' and ')} ${others.length > 1 ? 'are' : 'is'} done` : 'Runs when the other model is done') : loading ? `Loading ${m ? short(m) : 'the model'}` : fixing || (pause.again && isDeep(m?.id)) ? 'Fixing itself' : pause.again ? 'Rewriting the last part' : reading ? `Reading ${n(done)} of ${n(size)} tokens` : pause.total ? 'Starting the answer' : 'Preparing';
         waitBox.classList.toggle('sweep', !reading);
         waitFill.style.width = reading ? `${Math.max(2, (100 * done) / size).toFixed(1)}%` : '';
         waitText.textContent = took < WAIT_MS ? what : `${what} · ${Math.round(took / 1000)} s`;
@@ -3289,7 +4422,7 @@ export function runMain(root, ctx, onRescan) {
     let renderCost = 0;
     let renderAt = 0;
     function scheduleRender() {
-        if (renderQueued)
+        if (renderQueued || crew.aside())
             return;
         renderQueued = true;
         const wait = renderAt + Math.max(FRAME_MS, renderCost * 6) - performance.now();
@@ -3338,6 +4471,13 @@ export function runMain(root, ctx, onRescan) {
             go();
     }
     function handleMsg(m) {
+        if (m.id && m.id !== active?.id && !crew.aside()) {
+            const x = crew.find((s) => s.active?.id === m.id);
+            if (x) {
+                crew.within(x, () => handleMsg(m));
+                return;
+            }
+        }
         if (imageRun && m.id === imageRun.id) {
             if (m.type === 'image_progress') {
                 imageRun.stage = String(m.stage ?? '');
@@ -3388,6 +4528,54 @@ export function runMain(root, ctx, onRescan) {
                 return;
             }
         }
+        if (clipRun && m.id === clipRun.id) {
+            if (m.type === 'video_progress') {
+                clipRun.stage = String(m.stage ?? '');
+                clipRun.progress = Number(m.progress) || 0;
+                if (view === 'clip')
+                    clipView.render();
+                return;
+            }
+            if (m.type === 'video_done' || m.type === 'error') {
+                const run = clipRun;
+                clipRun = null;
+                void window.lmx.keepAwake(false);
+                if (m.type === 'error')
+                    clipView.setError(String(m.message ?? 'The video could not be made.'));
+                else if (m.cancelled)
+                    toast('Stopped.');
+                else if (m.path) {
+                    const item = { id: run.id, path: m.path, name: fileOf(m.path), prompt: run.prompt, width: m.width, height: m.height, seconds: run.seconds, fps: m.fps, duration: m.duration, seed: m.seed, thumb: m.thumb ?? undefined, bytes: m.bytes, ms: m.ms, audio: !!m.audio, codec: m.codec, created: Date.now() };
+                    clips = [item, ...clips].slice(0, 500);
+                    store.save('clips', clips);
+                    if (view === 'clip' && !clipCurrent)
+                        clipCurrent = item;
+                    if (document.hidden || view !== 'clip') {
+                        try {
+                            const n = new Notification('Your video is ready', { body: run.prompt.slice(0, 120) });
+                            n.onclick = () => {
+                                window.focus();
+                                setSideMode('video');
+                                openClip(item);
+                            };
+                        }
+                        catch {
+                        }
+                    }
+                }
+                renderClips();
+                renderControls();
+                return;
+            }
+        }
+        if (m.type === 'bot_open') {
+            const b = jobs.find((x) => x.id === m.bot);
+            if (b) {
+                sideMode = 'jobs';
+                openBot(b);
+            }
+            return;
+        }
         if (m.type === 'hello' && Array.isArray(m.downloaded)) {
             downloaded = new Set(m.downloaded);
             renderAll();
@@ -3400,7 +4588,9 @@ export function runMain(root, ctx, onRescan) {
         if (m.type === 'model_state') {
             const was = loadedId;
             imageMode = !!m.image;
+            clipMode = !!m.video;
             loadedId = m.loaded ? m.model : null;
+            loadedAll = m.models ?? (loadedId ? [{ id: loadedId, variant: m.variant ?? null, context: m.context ?? 0 }] : []);
             loadedVariant = loadedId ? variantsOf(loadedId).find((v) => v.variant.toLowerCase() === String(m.variant ?? '').toLowerCase())?.variant ?? variantOf(loadedId) : null;
             loadedCtx = m.context ?? 0;
             gpuOff = loadedId && typeof m.gpu_off === 'string' ? m.gpu_off : null;
@@ -3408,12 +4598,13 @@ export function runMain(root, ctx, onRescan) {
             if (loadedId)
                 downloaded.add(loadedId);
             if (was !== loadedId) {
+                const quietOff = offBy > Date.now() - 8000;
                 send({ type: 'memory' });
                 primedFor = '';
                 lastBusy = Date.now();
                 if (gpuOff)
                     toast(`The graphics card is not used, so answers are slow: ${gpuOff}`);
-                if (!loadedId && was)
+                if (!loadedId && was && !quietOff)
                     toast(m.reason === 'idle' ? 'Model turned off after being idle — memory released.' : 'Model off — memory released.');
             }
             renderNav();
@@ -3452,10 +4643,12 @@ export function runMain(root, ctx, onRescan) {
             banner.textContent = m.running ? '' : m.error ?? 'The engine is not running.';
             if (!m.running && m.error) {
                 loadedId = null;
+                loadedAll = [];
                 closing = null;
                 waiting = [];
-                if (active)
-                    handleMsg({ type: 'error', id: active.id, message: 'The engine stopped unexpectedly. It restarts by itself; send your message again.' });
+                for (const x of crew.all())
+                    if (x.s.active)
+                        handleMsg({ type: 'error', id: x.s.active.id, message: `The engine stopped unexpectedly. It restarts by itself; ${x.s.botRun ? 'start the bot' : 'send your message'} again.` });
             }
             return;
         }
@@ -3492,7 +4685,9 @@ export function runMain(root, ctx, onRescan) {
             return;
         }
         if (m.type === 'browser_state') {
-            panel.browser({ tabs: m.tabs ?? [], active: m.active ?? -1, busy: m.busy ?? null });
+            browsers.set(String(m.owner ?? ''), { tabs: m.tabs ?? [], active: m.active ?? -1, busy: m.busy ?? null });
+            if (browserFor === String(m.owner ?? ''))
+                panel.browser(browsers.get(browserFor));
             return;
         }
         if (m.type === 'title') {
@@ -3501,13 +4696,33 @@ export function runMain(root, ctx, onRescan) {
         }
         if (!active || m.id !== active.id)
             return;
+        if (m.type === 'gen_wait') {
+            active.waits = true;
+            loading = false;
+            renderControls();
+            return;
+        }
+        if (m.type === 'fresh') {
+            active.fresh = !!m.on;
+            pausing(true);
+            return;
+        }
+        if (active.fresh && m.type !== 'error' && m.type !== 'done') {
+            if (m.type === 'gen_start')
+                [pause.from, pause.read, pause.total] = [Number(m.prefilled_tokens) || 0, Number(m.prefilled_tokens) || 0, Number(m.prompt_tokens) || 0];
+            if (m.type === 'gen_progress')
+                pause.read = Number(m.read) || 0;
+            return;
+        }
+        if (m.type === 'gen_start')
+            active.waits = false;
         timeReading(m);
         if (active.kind === 'compact' && !['error', 'gen_start', 'gen_progress', 'tokens', 'done'].includes(m.type))
             return;
-        if (m.type === 'tool_prep' || m.type === 'tool_call' || m.type === 'tool_ask' || m.type === 'tool_start' || m.type === 'tool_question' || m.type === 'tool_result' || m.type === 'tool_model' || m.type === 'turn_end' || m.type === 'tool_exec' || m.type === 'video_progress' || m.type === 'video_done' || m.type === 'video_open' || m.type === 'skill') {
+        if (m.type === 'tool_prep' || m.type === 'tool_call' || m.type === 'tool_ask' || m.type === 'tool_start' || m.type === 'tool_question' || m.type === 'tool_result' || m.type === 'tool_model' || m.type === 'turn_end' || m.type === 'tool_exec' || m.type === 'video_progress' || m.type === 'video_done' || m.type === 'video_open' || m.type === 'skill' || m.type === 'plan' || m.type === 'plan_ask' || m.type === 'muse') {
             if (m.type === 'tool_result')
                 pausing(true);
-            else if (m.type !== 'turn_end' && m.type !== 'tool_model' && m.type !== 'tool_exec' && m.type !== 'skill')
+            else if (m.type !== 'turn_end' && m.type !== 'tool_model' && m.type !== 'tool_exec' && m.type !== 'skill' && m.type !== 'plan' && m.type !== 'plan_ask' && m.type !== 'muse')
                 pausing(false);
             if (m.type !== 'tool_exec')
                 onToolEvent(m);
@@ -3518,7 +4733,7 @@ export function runMain(root, ctx, onRescan) {
                 const { chat, fold } = active;
                 active = null;
                 loading = false;
-                setBusy(false);
+                renderControls();
                 compactFailed(chat, fold);
                 return;
             }
@@ -3531,7 +4746,7 @@ export function runMain(root, ctx, onRescan) {
             if (failed?.jobId)
                 jobFinished(failed, failedMsg, 'error');
             loading = false;
-            setBusy(false);
+            renderControls();
             syncHud();
             persist();
             renderAll();
@@ -3563,7 +4778,7 @@ export function runMain(root, ctx, onRescan) {
             else if (m.type === 'done') {
                 const { chat, fold, msg } = active;
                 active = null;
-                setBusy(false);
+                renderControls();
                 const text = msg.text.trim();
                 if (m.cancelled && fold.next)
                     compactFailed(chat, fold);
@@ -3618,11 +4833,16 @@ export function runMain(root, ctx, onRescan) {
                     addText(active.msg, active.turn, m.text);
             }
             else if (m.think) {
-                if (active.thinkAt === null)
+                if (active.thinkAt === null) {
                     active.thinkAt = now;
+                    if (active.msg.reasoning?.trim())
+                        active.msg.reasoning = `${active.msg.reasoning.trimEnd()}\n\n`;
+                }
                 active.msg.reasoning = (active.msg.reasoning ?? '') + m.text;
-                if (m.think_done)
-                    active.msg.thinkMs = now - active.thinkAt;
+                if (m.think_done) {
+                    active.msg.thinkMs = (active.msg.thinkMs ?? 0) + now - active.thinkAt;
+                    active.thinkAt = null;
+                }
             }
             else {
                 addText(active.msg, active.turn, m.text);
@@ -3649,7 +4869,7 @@ export function runMain(root, ctx, onRescan) {
             const ran = active.opts ?? {};
             active = null;
             renderTasks();
-            setBusy(false);
+            renderControls();
             if (fin) {
                 const s = m.stats;
                 if (s)
@@ -3662,12 +4882,14 @@ export function runMain(root, ctx, onRescan) {
                 return;
             if (fin?.jobId)
                 jobFinished(fin, finMsg, m.cancelled ? 'stopped' : 'done');
+            else
+                userAt = Date.now();
             renderAll();
         }
     }
-    on(handleMsg);
+    on((m) => crew.solid(() => handleMsg(m)));
     window.setInterval(() => {
-        if (active?.kind === 'chat' && active.tokens)
+        if (crew.find((s) => s.active?.kind === 'chat' && !!s.active.tokens))
             persist();
     }, 10_000);
     appEl.classList.toggle('collapsed', collapsed);
@@ -3682,7 +4904,7 @@ export function runMain(root, ctx, onRescan) {
     if (sideMode === 'image')
         showView('image');
     else if (sideMode === 'jobs') {
-        currentJob = jobs[0] ?? null;
+        introSeen = true;
         showView('job');
     }
     else
@@ -3707,6 +4929,8 @@ export function runMain(root, ctx, onRescan) {
     void request({ type: 'recommend' }, ['plan'])
         .then((r) => {
         ctx.plan = r.plan;
+        ownSig = '';
+        syncOwn();
         store.save('plan', r.plan);
         renderAll();
     })

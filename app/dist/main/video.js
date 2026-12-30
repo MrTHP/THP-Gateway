@@ -46,6 +46,7 @@ const RUNNER_FILES = {
     '/js/videoRunner.js': 'text/javascript; charset=utf-8',
     '/js/mp4.js': 'text/javascript; charset=utf-8',
     '/js/videoKit.js': 'text/javascript; charset=utf-8',
+    '/js/videoCheck.js': 'text/javascript; charset=utf-8',
     '/js/videoAudio.js': 'text/javascript; charset=utf-8',
 };
 const RUNNER_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'; img-src blob: data:; media-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'";
@@ -57,7 +58,9 @@ const MEDIA_TYPES = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/
 const SCRIPT_EXT = ['.js', '.mjs'];
 const MAX_SCRIPT = 600_000;
 const MAX_ASSET = 80 * 1024 * 1024;
+const START_LIMIT_MS = 30_000;
 const IDLE_LIMIT_MS = 90_000;
+const NOT_THE_SCRIPT = 'The script is fine and was not even read, so do not change it. Render it once more. If that fails too, tell the user that the video renderer of the app did not start.';
 const TOTAL_LIMIT_MS = 20 * 60_000;
 const inside = (root, p) => {
     const r = path.resolve(root).toLowerCase();
@@ -87,6 +90,7 @@ class VideoMaker {
         ses.setPermissionCheckHandler(() => false);
         electron_1.ipcMain.handle('lmxv:job', (e) => {
             const j = this.jobs.get(e.sender.id);
+            j?.begun();
             return j ? { script: j.script, name: j.name, size: j.size ?? null, format: j.format ?? null, voice: j.voice ?? 'off', length: j.length ?? null, sound: j.sound !== false, raw: j.raw ? { width: j.raw.width, height: j.raw.height, frames: j.raw.frames, fps: j.raw.fps, audio: j.raw.wav ? path.basename(j.raw.wav) : null } : null } : null;
         });
         electron_1.ipcMain.handle('lmxv:frame', async (e, i) => {
@@ -119,14 +123,20 @@ class VideoMaker {
     async serveRunner(req) {
         const url = new URL(req.url);
         const type = url.host === 'render' ? RUNNER_FILES[url.pathname] : undefined;
-        if (!type)
+        const lost = () => {
+            if (/\.js$/.test(url.pathname))
+                for (const j of this.jobs.values())
+                    j.missing(url.pathname.split('/').pop() ?? '');
             return new Response('not found', { status: 404 });
+        };
+        if (!type)
+            return lost();
         try {
             const data = await fs.readFile(path.join(this.uiRoot, url.pathname));
             return new Response(data, { status: 200, headers: { 'Content-Type': type, 'Content-Security-Policy': RUNNER_CSP, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' } });
         }
         catch {
-            return new Response('not found', { status: 404 });
+            return lost();
         }
     }
     async readAsset(id, name) {
@@ -315,7 +325,13 @@ class VideoMaker {
     }
     async render(scriptArg, workspace, onProgress, outDir, opts = {}) {
         const ws = path.resolve(workspace);
-        const script = path.resolve(ws, scriptArg.trim().replace(/^["']|["']$/g, ''));
+        const said = scriptArg.trim().replace(/^["']|["']$/g, '');
+        let script = path.resolve(ws, process.platform === 'win32' ? said.replace(/([^\\/.])\.+(?=[\\/])/g, '$1') : said);
+        if (!fsSync.existsSync(script)) {
+            const near = path.join(ws, path.basename(said));
+            if (fsSync.existsSync(near))
+                script = near;
+        }
         const fail = (text) => ({ ok: false, text, title: 'Video not rendered' });
         if (!SCRIPT_EXT.includes(path.extname(script).toLowerCase()))
             return fail('Give the path of the .js animation script to render, for example video(action="render", path="intro.js").');
@@ -355,8 +371,25 @@ class VideoMaker {
         const info = { path: out, name: path.basename(out), script, thumb, width: result.width ?? 0, height: result.height ?? 0, fps: result.fps ?? 0, duration: result.duration ?? 0, bytes, codec: result.codec ?? '', audio: !!result.audio, created: Date.now() };
         const secs = ((result.ms ?? Date.now() - started) / 1000).toFixed(1);
         const warn = result.warnings?.length ? ` Notes: ${result.warnings.join(' ')}` : '';
-        const model = `Rendered ${info.name}: ${info.duration.toFixed(1)} s, ${info.width}×${info.height}, ${info.fps} fps, ${info.codec}${info.audio ? ' with sound' : ', no sound'}, ${human(bytes)}, in ${secs} s. It is open in the player for the user.${warn} You cannot watch it; if the user asks for changes, edit the script and render again.`;
-        return { ok: true, text: model, model, title: `Rendered ${info.name}`, path: out, video: info };
+        const model = `Rendered ${info.name}: ${info.duration.toFixed(1)} s, ${info.width}×${info.height}, ${info.fps} fps, ${info.codec}${info.audio ? ' with sound' : ', no sound'}, ${human(bytes)}, in ${secs} s. It is open in the player for the user.${warn}`;
+        const shots = result.sheet ? await this.saveSheet(result.sheet) : [];
+        return { ok: true, text: model, model, title: `Rendered ${info.name}`, path: out, video: info, shots };
+    }
+    sheets = null;
+    async saveSheet(s) {
+        if (!this.sheets || s.data.byteLength !== s.w * s.h * 3)
+            return [];
+        try {
+            const dir = this.sheets();
+            await fs.mkdir(dir, { recursive: true });
+            const buf = Buffer.from(s.data);
+            const file = path.join(dir, `${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 24)}-${s.w}x${s.h}.rgb`);
+            await fs.writeFile(file, buf);
+            return [{ file, w: s.w, h: s.h }];
+        }
+        catch {
+            return [];
+        }
     }
     async saveThumb(out, data) {
         if (!data)
@@ -401,6 +434,8 @@ class VideoMaker {
         const id = win.webContents.id;
         const started = Date.now();
         let last = Date.now();
+        let ready = false;
+        let hint = '';
         try {
             return await new Promise((resolve) => {
                 const done = (r) => {
@@ -408,21 +443,36 @@ class VideoMaker {
                     resolve(r);
                 };
                 const watch = setInterval(() => {
+                    if (!ready && Date.now() - started > START_LIMIT_MS) {
+                        done({ ok: false, error: `The video renderer did not start${hint ? ` (${hint})` : ''}. ${NOT_THE_SCRIPT}` });
+                        return;
+                    }
                     if (Date.now() - last > IDLE_LIMIT_MS)
                         done({ ok: false, error: 'Rendering stopped responding. draw() may contain an endless loop or be far too slow; simplify it and render again.' });
                     else if (Date.now() - started > TOTAL_LIMIT_MS)
                         done({ ok: false, error: 'Rendering took longer than 20 minutes and was stopped. Make the video shorter or simpler.' });
                 }, 1000);
+                win.webContents.on('preload-error', (_e, _p, err) => { hint ||= err.message.slice(0, 200); });
+                win.webContents.on('console-message', (d) => { if (!ready && d.level === 'error')
+                    hint ||= d.message.slice(0, 200); });
                 win.webContents.on('render-process-gone', (_e, d) => done({ ok: false, error: `The renderer crashed (${d.reason}). The script may use too much memory.` }));
                 this.jobs.set(id, {
                     ...job,
                     resolve: done,
+                    begun: () => {
+                        ready = true;
+                        last = Date.now();
+                    },
+                    missing: (file) => {
+                        if (!ready)
+                            done({ ok: false, error: `The video renderer could not start because ${file} is missing. ${NOT_THE_SCRIPT}` });
+                    },
                     touch: (p) => {
                         last = Date.now();
                         onProgress(Math.max(0, Math.min(1, p)));
                     },
                 });
-                void win.loadURL('lmxv://render/video.html').catch(() => done({ ok: false, error: 'The video renderer could not start.' }));
+                void win.loadURL('lmxv://render/video.html').catch(() => done({ ok: false, error: `The video renderer could not start. ${NOT_THE_SCRIPT}` }));
             });
         }
         finally {

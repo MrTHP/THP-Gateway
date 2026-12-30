@@ -42,7 +42,13 @@ const fs = __importStar(require("node:fs/promises"));
 const path = __importStar(require("node:path"));
 const agentBrowser_1 = require("./agentBrowser");
 const docs_1 = require("./docs");
+const pictures_1 = require("./pictures");
 const downloads_1 = require("./downloads");
+const importer_1 = require("./importer");
+const botAlert_1 = require("./botAlert");
+const drafters_1 = require("./drafters");
+const finder_1 = require("./finder");
+const media_1 = require("./media");
 const hub_1 = require("./hub");
 const engine_1 = require("./engine");
 const pcOverlay_1 = require("./pcOverlay");
@@ -50,7 +56,6 @@ const skills_1 = require("./skills");
 const vault_1 = require("./vault");
 const video_1 = require("./video");
 const i18n_1 = require("./i18n");
-const sdImage_1 = require("./sdImage");
 (0, vault_1.runPendingWipe)();
 const UI_ROOT = path.resolve(__dirname, '..', '..', 'ui');
 const BAR_HEIGHT = 39;
@@ -84,12 +89,13 @@ const MIME = {
     '.json': 'application/json',
     '.woff2': 'font/woff2',
 };
-const ALLOWED = new Set(['hello', 'probe', 'bench', 'recommend', 'generate', 'cancel', 'load', 'unload', 'memory', 'config', 'tool_decision', 'tool_answer', 'task_stop', 'task_output', 'prime', 'transcribe', 'image', 'image_stop', 'image_status', 'image_load']);
+const ALLOWED = new Set(['hello', 'probe', 'bench', 'recommend', 'generate', 'cancel', 'load', 'unload', 'memory', 'forecast', 'config', 'tool_decision', 'tool_answer', 'task_stop', 'task_output', 'prime', 'transcribe', 'image', 'image_stop', 'image_status', 'image_load', 'video', 'video_stop', 'video_load']);
 electron_1.protocol.registerSchemesAsPrivileged([
     { scheme: 'lmx', privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true, stream: true } },
     { scheme: 'lmxv', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 let win = null;
+let lightTheme = false;
 let engine = null;
 let engineStatus = { running: false, error: null };
 const engineWait = new Map();
@@ -137,7 +143,6 @@ function defaultModelsDir() {
 let settings = {};
 const fullSpeed = () => settings.maxSpeed !== false;
 const modelsDir = () => settings.modelsDir ?? defaultModelsDir();
-const sdImage = new sdImage_1.SdImage(path.join(__dirname, '..', '..', '..', 'sd'), modelsDir);
 const downloads = new downloads_1.Downloads(modelsDir, () => path.join(electron_1.app.getPath('userData'), 'catalog.json'), {
     home: () => path.join(electron_1.app.getPath('userData'), 'downloader'),
     engine: () => enginePath(),
@@ -173,7 +178,30 @@ async function repoInfo(repo, model) {
     repoCache.set(repo, out);
     return out;
 }
-const agentBrowser = new agentBrowser_1.AgentBrowser((s) => toUI({ type: 'browser_state', ...s }));
+const browsers = new Map();
+const owners = new Map();
+let viewing = '';
+let viewBox = null;
+function browserOf(owner) {
+    let b = browsers.get(owner);
+    if (!b) {
+        b = new agentBrowser_1.AgentBrowser((s) => toUI({ type: 'browser_state', owner, ...s }), owner ? `persist:lmx-bot-${owner}` : undefined);
+        b.engine = settings.agentSearch ?? 'mixed';
+        b.setHost(win);
+        browsers.set(owner, b);
+    }
+    return b;
+}
+function closeBrowsers() {
+    for (const b of browsers.values())
+        b.close();
+}
+setInterval(() => {
+    const busy = new Set(owners.values());
+    for (const [owner, b] of browsers)
+        if (owner && owner !== viewing && !busy.has(owner) && b.idle() && Date.now() - b.used > 10 * 60_000)
+            b.close();
+}, 60_000).unref();
 const vault = new vault_1.Vault(() => electron_1.app.getPath('userData'));
 const BOOK = () => path.join(electron_1.app.getPath('userData'), 'chats.json');
 function readBook(file) {
@@ -210,8 +238,11 @@ function dropBook() {
 const skills = new skills_1.Skills(() => path.join(electron_1.app.getPath('userData'), 'skills'));
 const videoMaker = new video_1.VideoMaker(UI_ROOT, () => path.join(electron_1.app.getPath('userData'), 'video-thumbs'), path.join(__dirname, 'videoPreload.js'));
 videoMaker.speaker = (voice, lines, files) => speak(voice, lines, files);
+videoMaker.sheets = () => path.join(electron_1.app.getPath('userData'), 'eyes');
 const saveDirs = new Map();
 function saveRoots(kind) {
+    if (process.env.LMX_SAVED)
+        return [path.join(process.env.LMX_SAVED, kind)];
     return ['home', 'documents', 'userData'].flatMap((n) => {
         try {
             return [path.join(electron_1.app.getPath(n), n === 'userData' ? 'saved' : 'THP Gateway', kind)];
@@ -242,7 +273,7 @@ function saveDir(kind) {
 }
 const videosDir = () => saveDir('Videos');
 const imagesDir = () => saveDir('Images');
-const latentOf = (p) => path.join(electron_1.app.getPath('userData'), 'image-latents', `${path.basename(p, path.extname(p))}.lat`);
+const latentOf = (p, home) => path.join(electron_1.app.getPath('userData'), 'image-latents', `${path.basename(p, path.extname(p))}${home === 'pictures' ? '.pictures' : ''}.lat`);
 async function finishImage(m) {
     try {
         const img = electron_1.nativeImage.createFromPath(m.path);
@@ -262,6 +293,24 @@ async function finishImage(m) {
     }
 }
 const videoProjectsDir = () => path.join(electron_1.app.getPath('userData'), 'video-projects');
+const clipPrompts = new Map();
+const clipQuiet = new Set();
+async function finishClip(m) {
+    const id = String(m.id ?? '');
+    const out = typeof m.out === 'string' && m.out ? m.out : path.join(videosDir(), `video-${Date.now()}.mp4`);
+    toUI({ type: 'video_progress', id, stage: 'encode', progress: 0 });
+    const r = await videoMaker.encodeRaw({ raw: m.raw, wav: clipQuiet.has(id) ? null : m.wav ?? null, width: Number(m.width) || 0, height: Number(m.height) || 0, frames: Number(m.frames) || 0, fps: Number(m.fps) || 24 }, out, clipPrompts.get(id) ?? '', (p) => toUI({ type: 'video_progress', id, stage: 'encode', progress: p }));
+    for (const f of [m.raw, m.wav])
+        if (f)
+            await fs.rm(f, { force: true }).catch(() => { });
+    clipPrompts.delete(id);
+    clipQuiet.delete(id);
+    if (!r.ok) {
+        toUI({ type: 'error', id, message: r.error });
+        return;
+    }
+    toUI({ type: 'video_done', id, path: r.video.path, url: videoMaker.mediaUrl(ORIGIN, r.video.path), thumb: r.video.thumb ?? null, thumbUrl: r.video.thumb ? videoMaker.mediaUrl(ORIGIN, r.video.thumb) : null, width: r.video.width, height: r.video.height, fps: r.video.fps, duration: r.video.duration, bytes: r.video.bytes, codec: r.video.codec, audio: r.video.audio, seed: m.seed ?? 0, ms: m.ms ?? 0 });
+}
 async function runVideoTool(m) {
     const a = m.args ?? {};
     const action = String(a.action ?? 'render').trim().toLowerCase();
@@ -288,7 +337,7 @@ async function runVideoTool(m) {
     catch (e) {
         r = { ok: false, text: `Rendering failed: ${e instanceof Error ? e.message : String(e)}`, title: 'Video not rendered' };
     }
-    engine?.send({ type: 'tool_output', id: m.id, call: m.call, ok: r.ok, text: r.text, title: r.title, model: r.model, path: r.path, added: 0, removed: 0 });
+    engine?.send({ type: 'tool_output', id: m.id, call: m.call, ok: r.ok, text: r.text, title: r.title, model: r.model, path: r.path, added: 0, removed: 0, shots: r.shots });
 }
 let wiping = false;
 async function panic() {
@@ -316,8 +365,9 @@ async function panic() {
     vault.lock();
     engine?.stop();
     engine = null;
-    agentBrowser.close();
-    for (const s of [electron_1.session.defaultSession, electron_1.session.fromPartition('persist:lmx-agent')]) {
+    closeBrowsers();
+    const bots = await fs.readdir(path.join(electron_1.app.getPath('userData'), 'Partitions')).then((l) => l.filter((n) => n.startsWith('lmx-bot-'))).catch(() => []);
+    for (const s of [electron_1.session.defaultSession, electron_1.session.fromPartition('persist:lmx-agent'), ...bots.map((n) => electron_1.session.fromPartition(`persist:${n}`))]) {
         await Promise.allSettled([s.clearStorageData(), s.clearCache()]);
     }
     (0, vault_1.scheduleWipe)(job);
@@ -342,6 +392,16 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     setTimeout(() => electron_1.app.exit(0), 300);
     return targets;
 }
+function keepPage(html) {
+    const dir = path.join(electron_1.app.getPath('userData'), 'pages');
+    fsSync.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${crypto.createHash('sha256').update(html).digest('hex').slice(0, 16)}.html`);
+    fsSync.writeFileSync(file, html);
+    const old = fsSync.readdirSync(dir).filter((f) => /^[0-9a-f]{16}\.html$/.test(f)).map((f) => ({ f, at: fsSync.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
+    for (const x of old.slice(20))
+        fsSync.rmSync(path.join(dir, x.f), { force: true });
+    return file;
+}
 function defaultWorkspace() {
     const dir = path.join(electron_1.app.getPath('documents'), 'THP Gateway');
     try {
@@ -363,7 +423,7 @@ async function runBrowserTool(m) {
             const args = m.name === 'web_search' ? { action: 'search', query: a.query ?? '' } : m.name === 'web_fetch' ? { action: 'open', url: a.url ?? '' } : a;
             const limit = String(args.action ?? '').toLowerCase() === 'download' ? 150_000 : 60_000;
             r = await Promise.race([
-                agentBrowser.run(args, { workspace: m.workspace, focus: m.focus }),
+                browserOf(owners.get(m.id) ?? '').run(args, { workspace: m.workspace, focus: m.focus }),
                 new Promise((resolve) => setTimeout(() => resolve({ ok: false, text: 'The page took too long and was skipped. Try another page or answer with what you have.', title: 'Page timed out' }), limit)),
             ]);
         }
@@ -462,10 +522,13 @@ function createWindow() {
     });
     win.webContents.on('render-process-gone', (_e, d) => note(`renderer gone: ${d.reason}`));
     win.webContents.on('unresponsive', () => note('renderer unresponsive'));
-    agentBrowser.setHost(win);
+    for (const b of browsers.values())
+        b.setHost(win);
+    for (const ev of ['minimize', 'restore', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
+        win.on(ev, () => browsers.get(viewing)?.relayout());
     pcOverlay.setHost(win);
     win.on('closed', () => {
-        agentBrowser.close();
+        closeBrowsers();
         pcOverlay.setHost(null);
         pcOverlay.close();
         win = null;
@@ -498,8 +561,37 @@ function speak(voice, lines, files) {
         engine.send({ type: 'tts', id, voice, lines, files });
     });
 }
+let ranFull = true;
+let speedStart;
+const CHAT_CACHE = () => path.join(electron_1.app.getPath('userData'), 'chat-cache');
+function keepsChats() {
+    if (vault.state().enabled) {
+        fsSync.rmSync(CHAT_CACHE(), { recursive: true, force: true });
+        return {};
+    }
+    try {
+        const s = fsSync.statfsSync(electron_1.app.getPath('userData'));
+        const free = (s.bavail * s.bsize) / 2 ** 30;
+        return free > 5 ? { LMX_CHATS: CHAT_CACHE(), LMX_CHATS_KEEP: free > 12 ? '3' : '0' } : {};
+    }
+    catch {
+        return {};
+    }
+}
+function pruneChats(text) {
+    try {
+        for (const f of fsSync.readdirSync(CHAT_CACHE())) {
+            const id = /^chat-(\w+)\./.exec(f)?.[1];
+            if (id && !text.includes(`"${id}"`))
+                fsSync.rmSync(path.join(CHAT_CACHE(), f), { force: true });
+        }
+    }
+    catch {
+    }
+}
 function startEngine() {
-    engine = new engine_1.EngineProcess(enginePath(), { LMX_MODELS: modelsDir(), ...(fullSpeed() ? { LMX_ALLCORES: '1' } : { LMX_NOPIPE: '1' }) });
+    ranFull = fullSpeed();
+    engine = new engine_1.EngineProcess(enginePath(), { LMX_MODELS: modelsDir(), LMX_HOST: path.basename(process.execPath), LMX_HOST_PID: String(process.pid), ...keepsChats(), ...(fullSpeed() ? { LMX_ALLCORES: '1' } : { LMX_NOPIPE: '1' }) });
     engine.on('message', (m) => {
         if (m && typeof m === 'object')
             pcOverlay.engineMessage(m);
@@ -529,8 +621,14 @@ function startEngine() {
             if (hidden)
                 return;
         }
+        if (m && (m.type === 'done' || m.type === 'error') && typeof m.id === 'string')
+            owners.delete(m.id);
         if (m && m.type === 'tool_exec')
             void (m.name === 'video' ? runVideoTool(m) : runBrowserTool(m));
+        if (m && m.type === 'video_frames' && typeof m.raw === 'string') {
+            void finishClip(m);
+            return;
+        }
         if (m && m.type === 'image_done' && typeof m.path === 'string') {
             void finishImage(m).then(() => toUI(m));
             return;
@@ -609,7 +707,6 @@ else {
         settings = loadSettings();
         i18n_1.load();
         i18n_1.setLang(settings.lang ?? (electron_1.app.getLocale().toLowerCase().startsWith('fr') ? 'fr' : 'en'));
-        agentBrowser.engine = settings.agentSearch ?? 'duckduckgo';
         electron_1.protocol.handle('lmx', serveUI);
         videoMaker.init();
         electron_1.ipcMain.handle('lmx:mediaUrl', (e, p) => (fromOurUI(e.senderFrame?.url) && typeof p === 'string' ? videoMaker.mediaUrl(ORIGIN, p) : null));
@@ -664,7 +761,8 @@ else {
                     else
                         await electron_1.shell.trashItem(path.resolve(f));
                     if (/\.png$/i.test(f) && saveRoots('Images').some((d) => under(f, d)))
-                        fsSync.rmSync(latentOf(f), { force: true });
+                        for (const home of ['', 'pictures'])
+                            fsSync.rmSync(latentOf(f, home), { force: true });
                     n += 1;
                 }
                 catch {
@@ -697,7 +795,7 @@ else {
             cb(audioOnly && (details.requestingUrl ?? '').startsWith(ORIGIN));
         });
         electron_1.session.defaultSession.setPermissionCheckHandler((_wc, perm, origin) => perm === 'media' && (origin ?? '').startsWith(ORIGIN));
-        electron_1.ipcMain.handle('lmx:send', (e, msg) => {
+        electron_1.ipcMain.handle('lmx:send', async (e, msg) => {
             if (!fromOurUI(e.senderFrame?.url))
                 return false;
             if (!msg || typeof msg !== 'object')
@@ -705,49 +803,46 @@ else {
             const type = msg.type;
             if (typeof type !== 'string' || !ALLOWED.has(type))
                 return false;
-            if (type === 'image' && msg.model === 'z-image-turbo') {
-                const im = msg;
-                const zid = typeof im.id === 'string' ? im.id : String(im.id ?? '');
-                engine?.send({ type: 'unload' });
-                sdImage.start({
-                    id: zid,
-                    prompt: typeof im.prompt === 'string' ? im.prompt : '',
-                    width: Number(im.width) || 1024,
-                    height: Number(im.height) || 1024,
-                    seed: Number(im.seed) || 0,
-                    variant: String(im.variant ?? ''),
-                    out: typeof im.out === 'string' ? im.out : '',
-                }, {
-                    onProgress: (stage, progress) => toUI({ type: 'image_progress', id: zid, stage, progress }),
-                    onDone: (m) => {
-                        void finishImage(m).then(() => toUI(m));
-                    },
-                    onError: (message) => toUI({ type: 'error', id: zid, message }),
-                });
-                return true;
+            if (type === 'video') {
+                const v = msg;
+                if (typeof v.id === 'string') {
+                    clipPrompts.set(v.id, String(v.prompt ?? ''));
+                    if (v.sound === false)
+                        clipQuiet.add(v.id);
+                }
             }
-            if (type === 'image_stop' && sdImage.cancel(typeof msg.id === 'string' ? msg.id : null))
-                return true;
             if (type === 'image') {
                 const im = msg;
                 if (typeof im.out === 'string' && im.out)
-                    im.latent_out = latentOf(im.out);
+                    im.latent_out = latentOf(im.out, im.model);
                 if (typeof im.edit_of === 'string' && im.edit_of) {
-                    const l = latentOf(im.edit_of);
+                    const l = latentOf(im.edit_of, im.model);
                     if (fsSync.existsSync(l))
                         im.init = l;
                 }
                 delete im.edit_of;
             }
             if (type === 'generate') {
+                try {
+                    await (0, pictures_1.framed)(msg, path.join(electron_1.app.getPath('userData'), 'eyes'));
+                }
+                catch (err) {
+                    console.error('a picture could not be prepared', err);
+                }
                 const g = msg;
+                if (typeof g.id === 'string')
+                    owners.set(g.id, typeof g.agent?.browser === 'string' && /^[\w-]{1,40}$/.test(g.agent.browser) ? g.agent.browser : '');
                 if (g.agent?.pc === true && typeof g.id === 'string') {
+                    const quiet = g.agent.quiet === true;
+                    delete g.agent.quiet;
                     const ok = engine?.send(msg) ?? false;
-                    if (ok)
+                    if (ok && !quiet)
                         pcOverlay.start(g.id);
                     return ok;
                 }
             }
+            if (type === 'forecast')
+                delete msg.paths;
             if (type === 'tool_answer')
                 pcOverlay.answered(msg.id);
             return engine?.send(msg) ?? false;
@@ -766,6 +861,96 @@ else {
             }
             catch (err) {
                 return { error: err instanceof Error ? err.message : String(err) };
+            }
+        });
+        const tmpDir = () => path.join(electron_1.app.getPath('userData'), 'model-heads');
+        const asked = async (msg) => {
+            const r = await engineRequest({ ...msg, id: `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}` }, ['forecast_result', 'sees_result', 'error'], 30_000);
+            if (r.type === 'error')
+                throw new Error(String(r.message));
+            return r;
+        };
+        const speedUp = async (info, size, fit, card, near) => {
+            const has = downloads.drafter(info.model);
+            if (has) {
+                void downloads.start(has.model, has.id);
+                return;
+            }
+            const d = near ?? (await (0, drafters_1.findDrafter)(info.model, info.repo).catch(() => null));
+            if (!d || !(0, drafters_1.worthIt)(d, size, fit, card, info.moe) || downloads.drafter(info.model))
+                return;
+            downloads.register(d);
+            void downloads.start(d.model, d.id);
+        };
+        const speedUpOld = async () => {
+            const file = path.join(electron_1.app.getPath('userData'), 'drafters.json');
+            const seen = await fs.readFile(file, 'utf8').then((t) => JSON.parse(t)).catch(() => ({}));
+            for (const it of await downloads.list()) {
+                const { info } = it;
+                if (!info || it.drafter || it.status !== 'done' || info.tuned || info.media || !/^[\w.-]+\/[\w.-]+$/.test(info.repo) || downloads.drafter(it.model) || Date.now() - (seen[it.model] ?? 0) < 14 * 86_400_000)
+                    continue;
+                const spec = downloads.find(it.model, it.variant);
+                if (!spec)
+                    continue;
+                try {
+                    const paths = spec.from ?? spec.files.map((f) => path.join(it.dir, path.basename(f.path)));
+                    const got = await asked({ type: 'forecast', paths, sizes: [it.total] });
+                    const eyes = downloads.helpers(it.model).some((x) => x.id === 'eyes') ? null : await (0, finder_1.findEyes)(it.model, info.repo, null, (0, finder_1.eyeCheck)(tmpDir(), asked)).catch(() => null);
+                    if (eyes) {
+                        downloads.register(eyes);
+                        downloads.register({ ...spec, info: { ...info, sees: true } });
+                    }
+                    if (got.ahead !== true)
+                        await speedUp(info, it.total, got.each[0], Number(got.free_vram_gb ?? 0) + Number(got.held_vram_gb ?? 0), null);
+                    seen[it.model] = Date.now();
+                    await fs.writeFile(file, JSON.stringify(seen));
+                }
+                catch {
+                    return;
+                }
+            }
+        };
+        electron_1.ipcMain.handle('lmx:look', (e, q, kind) => (fromOurUI(e.senderFrame?.url) && typeof q === 'string' && q.length <= 600 ? (!q.trim() && (kind === 'image' || kind === 'video') ? (0, media_1.mediaList)(kind) : (0, finder_1.look)(q, typeof kind === 'string' ? kind : '')) : null));
+        electron_1.ipcMain.handle('lmx:face', (e, name) => (fromOurUI(e.senderFrame?.url) && typeof name === 'string' ? (0, finder_1.face)(name, path.join(electron_1.app.getPath('userData'), 'model-logos')) : null));
+        const openAny = (repo, media) => (media === 'image' || media === 'video' ? (0, media_1.openMedia)(repo, media) : (0, finder_1.openRepo)(repo, tmpDir(), asked));
+        electron_1.ipcMain.handle('lmx:openRepo', async (e, repo, media) => {
+            if (!fromOurUI(e.senderFrame?.url) || typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo))
+                return null;
+            try {
+                const o = await openAny(repo, media);
+                return { info: o.info, versions: o.versions, downloads: o.downloads, likes: o.likes, free: o.free };
+            }
+            catch (err) {
+                return { error: err instanceof Error ? err.message : String(err) };
+            }
+        });
+        electron_1.ipcMain.handle('lmx:getModel', async (e, repo, variant, media) => {
+            if (!fromOurUI(e.senderFrame?.url) || typeof repo !== 'string' || typeof variant !== 'string')
+                return { ok: false, error: 'bad request' };
+            try {
+                const o = await openAny(repo, media);
+                const v = o.specs.find((x) => x.id === variant);
+                const v2 = o.versions.find((x) => x.id === variant);
+                if (!v || !v2)
+                    return { ok: false, error: 'That version is no longer on Hugging Face.' };
+                if (!o.info.runs)
+                    return { ok: false, error: o.info.why ?? 'This model does not run yet.' };
+                downloads.register({ ...v, info: o.info });
+                void downloads.start(v.model, v.id);
+                const size = v.files.reduce((s, f) => s + f.bytes, 0);
+                if (!o.info.tuned && !o.info.media && !o.ahead)
+                    void speedUp(o.info, size, v2, o.card ?? 0, o.drafter ?? null);
+                if (o.eyes) {
+                    downloads.register(o.eyes);
+                    void downloads.start(o.eyes.model, o.eyes.id);
+                }
+                if (o.info.media)
+                    for (const part of downloads.sideParts(v.model))
+                        void downloads.start(v.model, part);
+                return { ok: true, model: v.model };
+            }
+            catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) };
             }
         });
         electron_1.ipcMain.handle('lmx:modelRepos', async (e, model) => {
@@ -807,8 +992,6 @@ else {
             const id = typeof model === 'string' && model ? model : hfModelId(repo);
             try {
                 const info = await repoInfo(repo, id);
-                if (!info.probe?.moe)
-                    return { ok: false, error: 'THP Gateway only runs mixture-of-experts (MoE) models, and this one is not MoE.' };
                 const v = info.variants.find((x) => x.id === variant);
                 if (!v)
                     return { ok: false, error: 'That version is no longer in the repository.' };
@@ -820,6 +1003,18 @@ else {
                 return { ok: false, error: err instanceof Error ? err.message : String(err) };
             }
         });
+        electron_1.ipcMain.handle('lmx:importModel', async (e, file, again) => {
+            if (!fromOurUI(e.senderFrame?.url) || !win)
+                return null;
+            let p = typeof file === 'string' && file ? file : '';
+            if (!p) {
+                const r = await electron_1.dialog.showOpenDialog(win, { title: i18n_1.tr('Choose a GGUF file'), filters: [{ name: 'GGUF models', extensions: ['gguf'] }], properties: ['openFile'] });
+                if (r.canceled || !r.filePaths[0])
+                    return null;
+                p = r.filePaths[0];
+            }
+            return (0, importer_1.importModel)(p, downloads, asked, typeof again === 'string' ? again : undefined);
+        });
         electron_1.ipcMain.handle('lmx:download', async (e, req) => {
             if (!fromOurUI(e.senderFrame?.url) || !req || typeof req !== 'object')
                 return false;
@@ -828,19 +1023,50 @@ else {
                 return false;
             if (action === 'start') {
                 void downloads.start(model, variant);
-                const extra = downloads.drafter(model);
-                if (extra && extra !== variant)
-                    void downloads.start(model, extra);
+                for (const extra of downloads.helpers(model))
+                    if (extra.id !== variant)
+                        void downloads.start(extra.model, extra.id);
             }
             else if (action === 'pause')
                 downloads.pause(model, variant);
             else if (action === 'remove') {
-                engine?.send({ type: 'unload' });
+                engine?.send({ type: 'unload', model });
                 await new Promise((r) => setTimeout(r, 1500));
                 await downloads.remove(model, variant);
+                const sides = downloads.sideParts(model);
+                if (sides.length && !sides.includes(variant) && !(await downloads.list()).some((x) => x.model === model && !sides.includes(x.variant) && x.status !== 'missing'))
+                    for (const part of sides)
+                        await downloads.remove(model, part);
+                for (const extra of downloads.helpers(model))
+                    if (extra.id !== variant && !(await downloads.list()).some((x) => extra.users.includes(x.model) && !x.drafter && x.status !== 'missing'))
+                        await downloads.remove(extra.model, extra.id);
             }
             else
                 return false;
+            return true;
+        });
+        let buttons = { bar: '#00000000', symbols: '#00000000' };
+        let covered = false;
+        let coverEnd;
+        const dressButtons = () => {
+            if (!win || win.isDestroyed())
+                return;
+            if (process.platform === 'darwin')
+                win.setWindowButtonVisibility(!covered);
+            else
+                win.setTitleBarOverlay({ color: covered ? '#00000000' : buttons.bar, symbolColor: covered ? '#00000000' : buttons.symbols, height: BAR_HEIGHT });
+        };
+        electron_1.ipcMain.handle('lmx:cover', (e, on) => {
+            if (!fromOurUI(e.senderFrame?.url))
+                return false;
+            clearTimeout(coverEnd);
+            covered = on === true;
+            dressButtons();
+            if (covered)
+                coverEnd = setTimeout(() => {
+                    covered = false;
+                    dressButtons();
+                }, 45_000);
             return true;
         });
         electron_1.ipcMain.handle('lmx:theme', (e, colors) => {
@@ -849,9 +1075,10 @@ else {
             const { bar, symbols, back } = colors;
             if (!isColor(bar) || !isColor(symbols) || !isColor(back))
                 return false;
-            if (process.platform !== 'darwin')
-                win.setTitleBarOverlay({ color: bar, symbolColor: symbols, height: BAR_HEIGHT });
+            buttons = { bar, symbols };
+            dressButtons();
             win.setBackgroundColor(back);
+            lightTheme = parseInt(back.slice(1, 3), 16) > 127;
             return true;
         });
         electron_1.ipcMain.handle('lmx:agentSettings', (e, patch) => {
@@ -861,28 +1088,33 @@ else {
                 const p = patch;
                 if (p.browser === 'hidden' || p.browser === 'visible')
                     settings.agentBrowser = p.browser;
-                if (p.search === 'duckduckgo' || p.search === 'bing' || p.search === 'brave')
+                if ((0, agentBrowser_1.isEngine)(p.search))
                     settings.agentSearch = p.search;
                 if (typeof p.workspace === 'string' && fsSync.existsSync(p.workspace))
                     settings.agentWorkspace = p.workspace;
                 saveSettings(settings);
             }
-            agentBrowser.engine = settings.agentSearch ?? 'duckduckgo';
-            return { browser: settings.agentBrowser ?? 'hidden', search: settings.agentSearch ?? 'duckduckgo', workspace: settings.agentWorkspace ?? defaultWorkspace() };
+            for (const b of browsers.values())
+                b.engine = settings.agentSearch ?? 'mixed';
+            return { browser: settings.agentBrowser ?? 'hidden', search: settings.agentSearch ?? 'mixed', workspace: settings.agentWorkspace ?? defaultWorkspace() };
         });
         electron_1.ipcMain.handle('lmx:perf', (e, patch) => {
             if (!fromOurUI(e.senderFrame?.url))
                 return null;
             if (patch && typeof patch === 'object' && typeof patch.maxSpeed === 'boolean') {
-                const want = patch.maxSpeed;
+                const { maxSpeed: want, later } = patch;
                 if (want !== fullSpeed()) {
                     settings = { ...settings, maxSpeed: want };
                     saveSettings(settings);
+                }
+                if (!later && want !== ranFull) {
+                    ranFull = want;
                     const old = engine;
                     engine = null;
                     old?.removeAllListeners();
                     old?.stop();
-                    setTimeout(startEngine, 900);
+                    clearTimeout(speedStart);
+                    speedStart = setTimeout(startEngine, 900);
                 }
             }
             return { maxSpeed: fullSpeed() };
@@ -952,6 +1184,48 @@ else {
                 return [];
             return r.filePaths.slice(0, 20).map(attach_js_1.readAttachment);
         });
+        const alerts = new botAlert_1.BotAlerts(ORIGIN, (id) => {
+            if (win && !win.isDestroyed()) {
+                if (win.isMinimized())
+                    win.restore();
+                win.show();
+                win.focus();
+            }
+            toUI({ type: 'bot_open', bot: id });
+        });
+        electron_1.app.on('before-quit', () => alerts.clear());
+        electron_1.ipcMain.handle('lmx:alert', (e, a) => {
+            if (!fromOurUI(e.senderFrame?.url) || !a || typeof a !== 'object')
+                return false;
+            const x = a;
+            if (typeof x.id !== 'string' || typeof x.name !== 'string' || typeof x.text !== 'string')
+                return false;
+            const l = (x.look ?? {});
+            const n = (k) => (typeof l[k] === 'number' ? l[k] : 0);
+            alerts.show({ id: x.id, name: x.name.slice(0, 60), label: String(x.label ?? '').slice(0, 80), look: { color: n('color') }, text: x.text.slice(0, 40000), theme: lightTheme ? 'light' : 'dark', trial: x.trial === true, ask: x.ask === true });
+            return true;
+        });
+        electron_1.ipcMain.handle('lmx:botFolder', async (e, id, name) => {
+            if (!fromOurUI(e.senderFrame?.url) || typeof id !== 'string' || typeof name !== 'string')
+                return null;
+            const root = path.join(electron_1.app.getPath('documents'), 'THP Gateway', 'THP Bots');
+            const plain = name.replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 40) || 'Bot';
+            for (let i = 1; i < 200; i++) {
+                const dir = path.join(root, i === 1 ? plain : `${plain} ${i}`);
+                try {
+                    await fs.mkdir(root, { recursive: true });
+                    await fs.mkdir(dir);
+                    return dir;
+                }
+                catch (err) {
+                    if (err.code !== 'EEXIST')
+                        return null;
+                }
+            }
+            return null;
+        });
+        electron_1.ipcMain.handle('lmx:skillSave', (e, id, text) => (fromOurUI(e.senderFrame?.url) && typeof text === 'string' ? skills.write(typeof id === 'string' ? id : null, text) : null));
+        electron_1.ipcMain.handle('lmx:skillRaw', (e, id) => (fromOurUI(e.senderFrame?.url) && typeof id === 'string' ? skills.raw(id) : null));
         electron_1.ipcMain.handle('lmx:skills', (e) => (fromOurUI(e.senderFrame?.url) ? skills.list() : null));
         electron_1.ipcMain.handle('lmx:skillPick', async (e) => {
             if (!fromOurUI(e.senderFrame?.url) || !win)
@@ -987,6 +1261,7 @@ else {
                 return false;
             vault.enable(pin, data, blobFiles());
             dropBook();
+            fsSync.rmSync(CHAT_CACHE(), { recursive: true, force: true });
             fsSync.writeFileSync(RESTORE_FILE(), JSON.stringify(plain && typeof plain === 'object' ? plain : {}));
             fsSync.writeFileSync(PURGE_FLAG(), '1');
             setTimeout(() => {
@@ -1003,6 +1278,7 @@ else {
         electron_1.ipcMain.handle('lmx:bookSave', (e, text) => {
             if (!fromOurUI(e.senderFrame?.url) || typeof text !== 'string' || vault.state().enabled)
                 return false;
+            pruneChats(text);
             return saveBook(text);
         });
         electron_1.ipcMain.on('lmx:bookSaveNow', (e, text) => {
@@ -1037,7 +1313,7 @@ else {
             if (!fromOurUI(e.senderFrame?.url) || !vault.state().enabled)
                 return false;
             vault.lock();
-            agentBrowser.close();
+            closeBrowsers();
             win?.webContents.reload();
             return true;
         });
@@ -1062,13 +1338,32 @@ else {
             if (!fromOurUI(e.senderFrame?.url) || !win)
                 return false;
             const ok = r && typeof r === 'object' && ['x', 'y', 'width', 'height'].every((k) => typeof r[k] === 'number');
-            agentBrowser.show(ok ? { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } : null);
+            viewBox = ok ? { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } : null;
+            browserOf(viewing).show(viewBox);
+            return true;
+        });
+        electron_1.ipcMain.handle('lmx:browserView', (e, owner) => {
+            if (!fromOurUI(e.senderFrame?.url) || typeof owner !== 'string' || !/^[\w-]{0,40}$/.test(owner))
+                return false;
+            if (owner !== viewing) {
+                browsers.get(viewing)?.show(null);
+                viewing = owner;
+                browserOf(owner).show(viewBox);
+            }
+            return true;
+        });
+        electron_1.ipcMain.handle('lmx:browserDrop', async (e, owner) => {
+            if (!fromOurUI(e.senderFrame?.url) || typeof owner !== 'string' || !/^[\w-]{1,40}$/.test(owner))
+                return false;
+            await browserOf(owner).wipe();
             return true;
         });
         electron_1.ipcMain.handle('lmx:browserNav', (e, action, arg) => {
             if (!fromOurUI(e.senderFrame?.url) || typeof action !== 'string')
                 return false;
-            return agentBrowser.userNav(action, typeof arg === 'number' || typeof arg === 'string' ? arg : undefined);
+            if (action === 'page')
+                return typeof arg === 'string' && arg.length < 20_000_000 ? browserOf(viewing).userNav('preview', keepPage(arg)) : false;
+            return browserOf(viewing).userNav(action, typeof arg === 'number' || typeof arg === 'string' ? arg : undefined);
         });
         electron_1.ipcMain.handle('lmx:showItem', (e, p) => {
             if (!fromOurUI(e.senderFrame?.url) || typeof p !== 'string' || !fsSync.existsSync(p))
@@ -1171,17 +1466,25 @@ else {
             const dir = downloads.folder(model, variant);
             if (!dir)
                 return false;
+            const own = downloads.find(model, variant)?.from?.[0];
+            if (own) {
+                electron_1.shell.showItemInFolder(own);
+                return true;
+            }
             const target = fsSync.existsSync(dir) ? dir : modelsDir();
             return (await electron_1.shell.openPath(target)) === '';
         });
         electron_1.ipcMain.handle('lmx:chooseModelsDir', async (e) => {
             if (!fromOurUI(e.senderFrame?.url) || !win)
                 return null;
-            if (downloads.busy())
-                return { dir: modelsDir(), error: 'Pause downloads before changing the model folder.' };
             const r = await electron_1.dialog.showOpenDialog(win, { title: i18n_1.tr('Choose a folder for model files'), defaultPath: modelsDir(), properties: ['openDirectory', 'createDirectory'] });
-            if (r.canceled || !r.filePaths[0])
+            if (r.canceled || !r.filePaths[0] || path.resolve(r.filePaths[0]) === path.resolve(modelsDir()))
                 return { dir: modelsDir(), error: null };
+            downloads.pauseAll();
+            for (let i = 0; i < 80 && downloads.busy(); i++)
+                await new Promise((done) => setTimeout(done, 100));
+            if (downloads.busy())
+                return { dir: modelsDir(), error: 'A download is still saving its last part. Try again in a moment.' };
             settings = { ...settings, modelsDir: r.filePaths[0] };
             saveSettings(settings);
             const old = engine;
@@ -1207,20 +1510,24 @@ else {
         createWindow();
         void downloads.resume().then(() => downloads.list()).then((items) => {
             for (const it of items) {
-                const extra = downloads.drafter(it.model);
-                if (!extra || it.variant === extra || it.status !== 'done')
+                if (it.drafter || it.status !== 'done')
                     continue;
-                const t = items.find((x) => x.model === it.model && x.variant === extra);
-                if (!t || (t.status !== 'done' && t.status !== 'downloading'))
-                    void downloads.start(it.model, extra);
+                for (const extra of downloads.helpers(it.model)) {
+                    if (extra.id === 'eyes')
+                        continue;
+                    const t = items.find((x) => x.model === extra.model && x.variant === extra.id);
+                    if (!t || (t.status !== 'done' && t.status !== 'downloading'))
+                        void downloads.start(extra.model, extra.id);
+                }
             }
-        }).catch(() => undefined);
+        }).then(() => new Promise((r) => setTimeout(r, 20_000))).then(speedUpOld).catch(() => undefined);
     });
     electron_1.app.on('web-contents-created', (_e, contents) => {
         contents.on('will-navigate', (ev, url) => {
-            const web = contents.session === electron_1.session.fromPartition('persist:lmx-agent');
+            const web = agentBrowser_1.agentSessions.has(contents.session);
             const open = /^https?:/i.test(url) || (/^file:/i.test(url) && /^file:/i.test(contents.getURL()));
-            if (web ? !open : !url.startsWith(ORIGIN + '/'))
+            const reach = (0, agentBrowser_1.onThisPc)(url) && !(0, agentBrowser_1.onThisPc)(contents.getURL());
+            if (web ? !open || reach : !url.startsWith(ORIGIN + '/'))
                 ev.preventDefault();
         });
         contents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -1242,12 +1549,9 @@ else {
         });
     });
     electron_1.app.on('before-quit', () => {
-        agentBrowser.close();
+        closeBrowsers();
         engine?.stop();
     });
-    electron_1.app.on('will-quit', () => {
-        sdImage.cancelAll();
-        engine?.killNow();
-    });
+    electron_1.app.on('will-quit', () => engine?.killNow());
     electron_1.app.on('window-all-closed', () => electron_1.app.quit());
 }

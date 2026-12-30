@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.7.0
+
+- **Rebasé sur LocalMaxxer 0.4.0** (application et moteur) : les nouvelles
+  fonctions amont arrivent dans THP Gateway.
+  - **THP Bot (MaxxBot amont)** : petits bots qui vivent sur le PC et font de
+    vrais travaux ; un nom, un cerveau, un travail, une planification
+    (ponctuelle, boucle, cron), ou plusieurs bots enchaînés en cycle. Ils
+    peuvent utiliser n'importe quel modèle et n'importe quelle compétence.
+  - **N'importe quel modèle Hugging Face** : recherche intégrée, estimation de
+    vitesse avant téléchargement, import de son propre GGUF ; les modèles plus
+    gros que la mémoire sont lus depuis le SSD.
+  - **Nouveaux modèles Turbo** : Qwen4 Uncensored, Nemotron 3.5 Bolt,
+    NemoChonk Nano.
+  - **Vision et plans de tâches** : capture/photo dans la conversation
+    (encodeur de vision `eyes`), plans affichés puis cochés étape par étape.
+  - **Vidéos et modèles d'image** : vidéos de code Qwen4 améliorées et
+    auto-vérifiées ; Qwen-Image, Z-Image, FLUX.2, MiniMax H3 et Wan 2.2
+    tournent tous dans `lmx-engine` — le lot stable-diffusion.cpp séparé
+    (`resources/sd`) est supprimé.
+- **Personnalisations THP Gateway conservées** : marque et thème bleu,
+  « THP Pilot », interface française (bascule EN/FR) et poursuite de la
+  traduction des nouvelles chaînes, paliers de RAM par défaut sur les
+  variantes abliterées (`unc-*` : Qwen4 35B-A3B, LFM2.5, DeepSeek V4.1 Flash),
+  Turbo désactivé pour les variantes abliterées, autorisations « demander
+  d'abord » avec confirmations obligatoires (commandes shell, envois,
+  actions navigateur sensibles, approbation PC à jeton unique liée à
+  l'empreinte de l'action), installeur Linux uniquement signé et updater en
+  liste blanche.
+- **Moteur** : source LocalMaxxer 0.4.0 (`engine/`) avec les correctifs THP
+  réappliqués (invites et messages rembrandés, dossier de travail
+  `Documents/THP Gateway`, dossier temp `LocalMaxxer` inchangé, politique de
+  permissions et liste d'actions risquées), tests Rust 16/16.
+- **Empaquetage** : Electron 45.4.1 épinglé, plus de bundle sd.cpp, SBOM
+  régénéré depuis l'arborescence livrée, tests Node 103/103, liste
+  `scripts/app-files.txt` à jour (104 fichiers), version 1.7.0.
+
+
 ## 1.6.2
 
 - **Confirmation du mode PC réparée (bloqueur de revue 1.6.1)** : une action

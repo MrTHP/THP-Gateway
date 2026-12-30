@@ -1,9 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.hasEyes = void 0;
 exports.hubSearch = hubSearch;
 exports.repoListing = repoListing;
 exports.friendly = friendly;
 exports.quantVariants = quantVariants;
+exports.drafterOf = drafterOf;
+exports.eyesIn = eyesIn;
 exports.probeGguf = probeGguf;
 exports.headerFile = headerFile;
 const electron_1 = require("electron");
@@ -27,7 +30,7 @@ async function repoListing(repo) {
     const files = tree.filter((t) => t.type === 'file' && t.lfs?.oid && /^[0-9a-f]{64}$/.test(t.lfs.oid)).map((t) => ({ path: t.path, bytes: t.lfs.size, sha256: t.lfs.oid }));
     return { repo, sha: info.sha, files };
 }
-const QUANT = /(UD-)?(IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_K(?:_XL|_XXL|_L|_M|_S)?|Q[4-8]_[01]|Q8_K_XL|TQ[12]_0|MXFP4(?:_MOE)?|BF16|F16|F32)(?=[-_.]|$)/i;
+const QUANT = /(UD-)?(IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_K(?:_XL|_XXL|_L|_M|_S)?|Q[4-8]_[01]|Q8_K_XL|P?TQ[12]_0|P?Q2_0|Q1_0|MXFP4(?:_MOE)?|BF16|F16|F32)(?=[-_.]|$)/i;
 function bitsOf(q) {
     const u = q.toUpperCase();
     if (u.includes('F32'))
@@ -50,7 +53,7 @@ function friendly(quant) {
         return 'Original weights (F16)';
     return `${b}-bit · ${q}`;
 }
-const HELPER = /(^|\/)(mtp|dflash|draft|eagle|mmproj|imatrix)[-_/.]|(^|[-_/])(mtp|dflash|mmproj|imatrix)([-_.]|$)/i;
+const HELPER = /(^|\/)(mtp|dflash|dspark|draft|eagle|mmproj|imatrix)[-_/.]|(^|[-_/])(mtp|dflash|dspark|mmproj|imatrix)([-_.]|$)/i;
 function quantVariants(model, l) {
     const author = l.repo.split('/')[0];
     const groups = new Map();
@@ -79,6 +82,34 @@ function quantVariants(model, l) {
         out.push({ model, id: dir, label: friendly(q), note: `${q} from ${author} · ${(bytes / 1e9).toFixed(1)} GB`, repo: l.repo, revision: l.sha, dir, files: use });
     }
     return out.sort((a, b) => a.files.reduce((s, f) => s + f.bytes, 0) - b.files.reduce((s, f) => s + f.bytes, 0));
+}
+function drafterOf(model, l) {
+    const list = l.files.filter((f) => /\.gguf$/i.test(f.path) && /dflash/i.test(f.path.split('/').pop() ?? '') && !/-\d{5}-of-\d{5}/.test(f.path) && !/BF16|F16|F32/i.test(f.path)).sort((a, b) => a.bytes - b.bytes);
+    const f = list.find((x) => /Q[4-8]/i.test(x.path)) ?? list[0];
+    if (!f)
+        return null;
+    return { model, id: 'turbo', drafter: true, label: 'Turbo drafter', note: `${(f.bytes / 1e9).toFixed(1)} GB`, repo: l.repo, revision: l.sha, dir: 'turbo', files: [f] };
+}
+const EYES = /(^|[-_/.])mmproj([-_./]|$)/i;
+const hasEyes = (files) => files.some((f) => EYES.test(f) && /\.gguf$/i.test(f));
+exports.hasEyes = hasEyes;
+const headers = new Map();
+async function eyesIn(model, l, fits) {
+    const list = l.files.filter((f) => EYES.test(f.path) && /\.gguf$/i.test(f.path) && !/-\d{5}-of-\d{5}/.test(f.path)).sort((a, b) => a.bytes - b.bytes);
+    const f = list.find((x) => /Q8_0/i.test(x.path)) ?? list.find((x) => /BF16/i.test(x.path)) ?? list.find((x) => /F16/i.test(x.path)) ?? list[0];
+    if (!f)
+        return null;
+    const url = `${HUB}/${l.repo}/resolve/${l.sha}/${f.path.split('/').map(encodeURIComponent).join('/')}`;
+    let known = headers.get(url);
+    if (!known) {
+        known = electron_1.net.fetch(url, { headers: { 'User-Agent': 'THP Gateway', Range: 'bytes=0-1048575' }, credentials: 'omit' }).then(async (r) => r.ok && fits(Buffer.from(await r.arrayBuffer())));
+        headers.set(url, known);
+        known.catch(() => headers.delete(url));
+    }
+    if (!(await known))
+        return null;
+    const size = f.bytes >= 1e9 ? `${(f.bytes / 1e9).toFixed(1)} GB` : `${Math.round(f.bytes / 1e6)} MB`;
+    return { model, id: 'eyes', eyes: true, label: 'Vision', note: `${size} · lets the model see pictures`, repo: l.repo, revision: l.sha, dir: 'eyes', files: [f] };
 }
 const RUNNABLE = new Set(['qwen4exp']);
 class Reader {

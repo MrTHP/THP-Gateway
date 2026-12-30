@@ -109,7 +109,7 @@ check('licence: plain MIT with LocalMaxxer copyright, origin in NOTICE', () => {
   for (const doc of ['README.md', 'README.fr.md', 'NOTICE.md']) {
     assert(read(doc).includes('LocalMaxxer'), `${doc} must credit LocalMaxxer`);
   }
-  for (const c of ['stable-diffusion.cpp', 'ggml', 'Electron', 'Apache-2.0', 'qwen-research', 'lfm1.0', 'What THP Gateway changes']) {
+  for (const c of ['Electron', 'Apache-2.0', 'qwen-research', 'lfm1.0', 'What THP Gateway changes', 'v0.4.0']) {
     assert(notice.includes(c), `NOTICE.md must cover ${c}`);
   }
 });
@@ -138,6 +138,26 @@ check('installer: signed only (no source-build path), no sandbox fallback, Linux
   assert(!/LMX_INSTALL_DIR/.test(uni), 'uninstall.sh must use THPG_INSTALL_DIR');
   assert(/THPG_YES/.test(inst), 'installer must support non-interactive AppArmor consent (THPG_YES)');
   assert(/getenforce/.test(inst), 'installer must detect SELinux systems');
+});
+
+// 5b. Rebrand and uncensored defaults on the 0.4.0 base.
+check('app: rebranded 0.4.0 base, uncensored tiers, French dictionary intact', () => {
+  const pkg = JSON.parse(read('app/package.json'));
+  assert(/^1\.7\./.test(pkg.version), 'version must be 1.7.x');
+  const tiers = read('app/ui/js/tiers.js');
+  assert(/unc-q8_k_xl/.test(tiers) && /unc-ud-iq1_s/.test(tiers) && /unc-q4_k_m/.test(tiers), 'tiers must default to the abliterated variants');
+  const { VARIANTS } = require(path.join(root, 'app/dist/main/downloads.js'));
+  const ids = new Set(VARIANTS.map((v) => `${v.model}/${v.id}`));
+  for (const k of ['qwen4-35b-a3b/unc-iq2_xs', 'qwen4-35b-a3b/unc-q4_k_m', 'qwen4-35b-a3b/unc-q5_k_xl', 'qwen4-35b-a3b/unc-q8_k_xl', 'lfm2.5-8b-a1b/unc-q4_k_m', 'deepseek-v4.1-flash/unc-ud-iq1_s']) {
+    assert(ids.has(k), `catalogue must keep ${k}`);
+  }
+  const main = read('app/dist/main/main.js');
+  assert(read('app/ui/js/i18n.js').includes('locales/fr.js'), 'French runtime layer must stay wired');
+  assert(!/LocalMaxxer|PC Maxxer/.test(main.replace(/LocalMaxxer\/LocalMaxxer\/releases\/download\/v0\.3\.0/g, '')), 'main process must be rebranded');
+  const fr = JSON.parse(read('app/ui/locales/fr.json'));
+  assert(Object.keys(fr).length > 1000, 'fr.json must keep the French dictionary');
+  const eng = read('engine/Cargo.toml');
+  assert(/version = "0\.4\.0"/.test(eng), 'engine must be tracked at 0.4.0');
 });
 
 // 6. Updater guard rails.

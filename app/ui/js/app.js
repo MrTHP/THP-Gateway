@@ -1,14 +1,15 @@
-import { getLang, setLang } from './i18n.js';
-import { chosenImage, modelIdOf, modelNameOf } from './images.js';
 import { initEvents, on, send } from './api.js';
+import { getLang, setLang } from './i18n.js';
 import { demoHw, demoPlan, withBits } from './tiers.js';
 import { runMain } from './chat.js';
-import { hasQwen4, initDownloads, onDownloads } from './downloads.js';
+import { hasQwen4, initDownloads, nameFor, onDownloads } from './downloads.js';
 import { h, icon, logo, pcMark, themeMark } from './dom.js';
+import { overButtons } from './cover.js';
 import { playIntro } from './intro.js';
 import { lockScreen } from './lock.js';
 import { askUpdate, inTime, showNewVersion } from './newver.js';
 import { runOnboarding } from './onboarding.js';
+import { imageName } from './images.js';
 import { initTips } from './tips.js';
 import * as store from './store.js';
 import { applyTheme, effectiveTheme, onTheme, setThemePref } from './theme.js';
@@ -18,6 +19,7 @@ function titlebar() {
     let busy = false;
     let offline = false;
     let image = false;
+    let more = 0;
     let imaging = false;
     const pcIc = pcMark(18);
     pcIc.classList.add('dim');
@@ -39,14 +41,14 @@ function titlebar() {
     const nameOf = (id) => {
         const plan = store.load('plan', null);
         const m = plan?.models.find((x) => x.id === id);
-        return m?.short ?? m?.name ?? id ?? '';
+        return m?.short ?? m?.name ?? nameFor(id ?? '') ?? id ?? '';
     };
     const render = () => {
         const on = !!loaded || image;
         pill.classList.toggle('ok', on && !offline);
         pill.classList.toggle('bad', offline);
         pill.classList.toggle('busy', busy || imaging);
-        label.textContent = offline ? 'Engine offline' : imaging ? 'Making an image…' : busy ? 'Loading…' : loaded ? `${withBits(nameOf(loaded), variant)} loaded` : image ? `${modelNameOf(chosenImage())} loaded` : 'No model loaded';
+        label.textContent = offline ? 'Engine offline' : imaging ? 'Making an image…' : busy ? 'Loading…' : loaded ? `${withBits(nameOf(loaded), variant)}${more ? ` + ${more} more` : ''} loaded` : image ? `${imageName()} loaded` : 'No model loaded';
     };
     on((m) => {
         if (m.type === 'hello')
@@ -55,6 +57,7 @@ function titlebar() {
             offline = !m.running;
         if (m.type === 'model_state') {
             loaded = m.loaded ? m.model : null;
+            more = Math.max(0, (m.models?.length ?? 0) - 1);
             variant = m.loaded ? (m.variant ?? null) : null;
             image = !!m.image && !m.loaded;
             imaging = !!m.image_busy;
@@ -66,11 +69,8 @@ function titlebar() {
             imaging = true;
             image = true;
         }
-        if (m.type === 'image_done') {
+        if (m.type === 'image_done')
             imaging = false;
-            if (modelIdOf(chosenImage()) !== 'qwen-image-2.1-turbo')
-                image = false;
-        }
         if (m.type === 'pc_voice') {
             pcIc.classList.toggle('dim', !m.on || !m.ready);
             pcBtn.classList.toggle('on', !!m.on && !!m.ready);
@@ -120,7 +120,9 @@ function titlebar() {
     render();
     void send({ type: 'hello' });
     pcBtn.append(pcIc);
-    return h('header', { class: 'titlebar' }, h('div', { class: 'brand' }, logo(20), h('span', { class: 'brand-name' }, 'THP ', h('b', null, 'Gateway'))), h('div', { class: 'tb-spacer' }), pill, pcBtn, langBtn, themeBtn);
+    const mark = h('span', { class: 'brand-mark' }, logo(20));
+    const word = h('span', { class: 'brand-name' }, 'THP ', h('b', null, 'Gateway'));
+    return h('header', { class: 'titlebar' }, h('div', { class: 'brand' }, mark, word), h('div', { class: 'tb-spacer' }), pill, pcBtn, langBtn, themeBtn);
 }
 document.documentElement.classList.add(`os-${window.lmx.platform === 'darwin' ? 'mac' : window.lmx.platform === 'win32' ? 'win' : 'linux'}`);
 function setWindowIcon() {
@@ -149,10 +151,12 @@ async function boot() {
     shell.append(titlebar(), root);
     const known = store.load('onboarded', false) && !window.lmx.onboard && !window.lmx.demo;
     const early = known ? askUpdate() : null;
+    overButtons(true);
     const intro = playIntro(() => {
-        const seen = Array.from(document.querySelectorAll('.start-inner > .logo, .iv-empty > .logo, .lock-logo .logo, .hero-logo .logo')).map((e) => e.getBoundingClientRect());
+        const seen = Array.from(document.querySelectorAll('.start-inner > .logo, .start-inner > .hero-mark > .logo, .iv-empty > .logo, .lock-logo .logo, .hero-logo .logo')).map((e) => e.getBoundingClientRect());
         return seen.find((r) => r.width > 0) ?? null;
     });
+    void intro.finally(() => overButtons(false));
     setWindowIcon();
     const lock = await window.lmx.lockState();
     if (lock?.enabled)

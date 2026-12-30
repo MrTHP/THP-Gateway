@@ -152,9 +152,14 @@ export function openFence(line) {
     const glued = head[0].length < line.length && /^[<{(\[/*'"@!:;=]/.test(line.slice(head[0].length));
     return glued ? { lang: head[1], rest: head[0].length } : { lang: line.trim().slice(3).trim(), rest: line.length };
 }
+let openPage = null;
+export const onPage = (fn) => { openPage = fn; };
+function pageButton(getText) {
+    return h('button', { class: 'copy-btn', type: 'button', 'data-tip': 'Open in the browser', onclick: (e) => { e.stopPropagation(); openPage?.(getText()); } }, icon('globe', 14), h('span', null, 'Preview'));
+}
 export function codeShell(lang, getText) {
     const code = h('code', null);
-    const block = h('div', { class: 'code-block' }, h('div', { class: 'code-head' }, h('span', { class: 'code-lang' }, lang || 'text'), copyButton(getText)), h('pre', { class: 'code', 'data-lang': lang || null }, code));
+    const block = h('div', { class: 'code-block' }, h('div', { class: 'code-head' }, h('span', { class: 'code-lang' }, lang || 'text'), h('span', { class: 'code-acts' }, /^x?html?$/i.test(lang) ? pageButton(getText) : null, copyButton(getText))), h('pre', { class: 'code', 'data-lang': lang || null }, code));
     return { block, code };
 }
 export function renderMarkdown(src, top = true) {

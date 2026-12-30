@@ -6,8 +6,7 @@
 // The SBOM is generated from what is actually packaged:
 //   - every file in the staged tree, with its SHA-256 and size;
 //   - every crate in engine/Cargo.lock (name, version, checksum);
-//   - the pinned third-party bundles (Electron/Chromium, stable-diffusion.cpp,
-//     ggml and the libraries whose licence notices are shipped in resources/sd).
+//   - the pinned third-party bundles (Electron/Chromium).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -55,24 +54,19 @@ for (const block of lock.split('[[package]]').slice(1)) {
   });
 }
 
-const sdDir = path.join(stageDir, 'resources/sd');
-const sdEntries = fs.existsSync(sdDir) ? fs.readdirSync(sdDir).sort() : [];
-const sdNotices = sdEntries.filter((f) => f.endsWith('.txt'));
-const sdLibs = sdEntries.filter((f) => /\.so(\.|$)/.test(f));
-
 const components = [
   {
     type: 'application',
     name: 'THP Gateway',
     version,
     licenses: [{ license: { id: 'MIT' } }],
-    properties: [{ name: 'thp:upstream', value: 'modified redistribution of LocalMaxxer 0.3.0 (MIT, Copyright (c) 2026 LocalMaxxer)' }],
+    properties: [{ name: 'thp:upstream', value: 'modified redistribution of LocalMaxxer 0.4.0 (MIT, Copyright (c) 2026 LocalMaxxer)' }],
     externalReferences: [{ type: 'vcs', url: 'https://github.com/MrTHP/THP-Gateway' }],
   },
   {
     type: 'application',
     name: 'LocalMaxxer',
-    version: '0.3.0',
+    version: '0.4.0',
     licenses: [{ license: { id: 'MIT' } }],
     properties: [{ name: 'thp:role', value: 'upstream project whose application, engine and installer THP Gateway is derived from' }],
     externalReferences: [{ type: 'vcs', url: 'https://github.com/LocalMaxxer/LocalMaxxer' }],
@@ -96,33 +90,6 @@ const components = [
       { name: 'thp:detected', value: 'read from the packaged thp-gateway binary at build time' },
     ],
   },
-  {
-    type: 'library',
-    name: 'stable-diffusion.cpp',
-    version: '400a530',
-    licenses: [{ license: { id: 'MIT' } }],
-    properties: [{ name: 'thp:source', value: `leejet/stable-diffusion.cpp release master-1352-400a530 (${sdLibs.length} shared libraries packaged)` }],
-    externalReferences: [{ type: 'vcs', url: 'https://github.com/leejet/stable-diffusion.cpp' }],
-  },
-  {
-    type: 'library',
-    name: 'ggml',
-    version: '400a530',
-    licenses: [{ license: { id: 'MIT' } }],
-    properties: [{ name: 'thp:source', value: 'ggml libraries bundled by stable-diffusion.cpp' }],
-    externalReferences: [{ type: 'vcs', url: 'https://github.com/ggml-org/ggml' }],
-  },
-  ...sdNotices.map((f) => {
-    const buf = fs.readFileSync(path.join(sdDir, f));
-    const isMit = f === 'stable-diffusion.cpp.txt' || f === 'ggml.txt';
-    return {
-      type: 'file',
-      name: `resources/sd/${f}`,
-      description: isMit ? 'MIT licence text' : 'third-party licence text (see the shipped file)',
-      hashes: [{ alg: 'SHA-256', content: sha256(buf) }],
-      ...(isMit ? { licenses: [{ license: { id: 'MIT' } }] } : {}),
-    };
-  }),
   ...files.map((abs) => {
     const rel = path.relative(stageDir, abs).split(path.sep).join('/');
     const stat = fs.statSync(abs);

@@ -7,7 +7,7 @@ function mark(text, q) {
         return [text];
     return [text.slice(0, i), h('mark', null, text.slice(i, i + q.length)), text.slice(i + q.length)];
 }
-export function openPalette(items, placeholder = 'Search chats, jobs and actions') {
+export function openPalette(items, placeholder = 'Search chats, bots and cycles') {
     if (document.querySelector('.pal-back'))
         return;
     const input = h('input', { class: 'pal-input', type: 'text', placeholder, spellcheck: 'false' });

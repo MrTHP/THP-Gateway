@@ -3,10 +3,11 @@
 [English](README.md) | Français
 
 Portail IA local pour **Linux x86_64 uniquement** (pour l'instant) :
-discussions, images et outils d'agent tournent entièrement hors ligne sur votre
-PC avec les modèles non censurés (abliterés) Qwen4 35B-A3B, DeepSeek V4.1
-Flash et LFM2.5 8B — sans filtres, sans comptes, sans nuage. Installeur
-autonome, interface en anglais et en français.
+discussions, images, vidéos, petits bots planifiés (THP Bot), vision, plans de
+tâches et outils d'agent tournent entièrement hors ligne sur votre PC avec les
+modèles non censurés (abliterés) Qwen4 35B-A3B, DeepSeek V4.1 Flash et LFM2.5
+8B — sans filtres, sans comptes, sans nuage. Installeur autonome, interface en
+anglais et en français.
 
 > **Linux uniquement pour le moment.** Cette version fournit un installeur, un
 > lanceur, une règle AppArmor et un système de mise à jour pour Linux x86_64
@@ -23,7 +24,7 @@ Copyright (c) 2026 LocalMaxxer). [`LICENSE`](LICENSE) est le texte MIT pur
 MrTHP ; l'origine, la liste des modifications de THP Gateway et chaque
 composant tiers / licence de modèle figurent dans [`NOTICE.md`](NOTICE.md). Les
 textes de licence sont embarqués dans chaque installation
-(`resources/app/LICENSE`, `resources/app/NOTICE.md`, `resources/sd/*.txt`,
+(`resources/app/LICENSE`, `resources/app/NOTICE.md`,
 `LICENSES.chromium.html`).
 
 ## Matériel requis
@@ -127,7 +128,7 @@ cosign verify-blob \
 Chaque release fournit aussi `THP-Gateway-linux-x64.run.sha256`,
 `THP-Gateway-linux-x64.tar.gz` (+ `.sha256`) et `SBOM.cdx.json` (CycloneDX :
 chaque fichier livré avec son SHA-256, chaque crate de `engine/Cargo.lock`,
-Electron, Chromium, stable-diffusion.cpp, ggml et les notices embarquées).
+Electron, Chromium, les crates Rust et les notices embarquées).
 
 ## Mises à jour
 
@@ -153,16 +154,17 @@ Tout ce qu'il faut pour auditer et reconstruire la release est dans ce dépôt :
   ses modifications directement dans le JavaScript livré (divergence connue :
   pour un fork public durable, le portage vers TypeScript et la fusion amont
   sont la prochaine étape de maintenabilité).
-- `engine/` — le moteur d'inférence Rust + Vulkan de LocalMaxxer v0.3.0 avec
+- `engine/` — le moteur d'inférence Rust + Vulkan de LocalMaxxer v0.4.0 avec
   les modifications THP Gateway (invites/messages rembrandés, confirmation
-  obligatoire pour les commandes shell et les envois, mode passer outre retiré
-  en contrôle PC et `install` ajouté aux actions risquées).
-  `rust-toolchain.toml` épingle Rust 1.100.1.
+  obligatoire pour les commandes shell, les envois et les actions navigateur
+  sensibles, mode passer outre retiré en contrôle PC et `install` ajouté aux
+  actions risquées). Tous les modèles image et vidéo tournent désormais dans
+  ce moteur. `rust-toolchain.toml` épingle Rust 1.100.1.
 - `installer_head.sh`, `uninstall.sh` — modèle d'installeur et désinstalleur.
 - `scripts/package-linux.sh` — construit la release depuis un clone propre :
-  compile `engine/` avec Cargo, télécharge Electron 45.4.1 et le lot
-  stable-diffusion.cpp Vulkan depuis leurs releases amont **avec SHA-256
-  épinglés**, copie exactement les fichiers listés dans
+  compile `engine/` avec Cargo (glslang 16.6.0) et télécharge Electron 45.4.1
+  depuis sa release amont **avec un SHA-256 épinglé**, copie exactement les
+  fichiers listés dans
   `scripts/app-files.txt` (le build échoue si `app/` et la liste divergent),
   scanne les secrets et données utilisateur, puis écrit l'archive,
   l'installeur `.run` et le SBOM depuis l'arborescence préparée et
@@ -193,10 +195,12 @@ xvfb-run -a node tests/ui-smoke.mjs       # test UI réel d'une installation
 
 ## Modèles
 
-Tous les modèles de discussion proposés sont des versions non censurées
-(abliterées). C'est un choix de produit assumé pour cette application : le
-catalogue de téléchargement (`VARIANTS` dans `app/dist/main/downloads.js`) ne
-liste pas les originaux filtrés.
+Les paliers de RAM par défaut choisissent des versions non censurées
+(abliterées), un choix de produit assumé de THP Gateway. La base 0.4.0 apporte
+aussi le catalogue élargi amont (rechercher n'importe quel modèle Hugging Face
+dans l'application, ou importer son propre GGUF) : Qwen4 de base, Qwen4
+Uncensored (AtomicChat), Nemotron 3.5 Bolt, NemoChonk Nano et Muse Glimmer,
+avec leurs encodeurs de vision et leurs drafters Turbo.
 
 - **Qwen4 35B-A3B abliteré** (`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF`) —
   Apache-2.0 selon sa fiche modèle.
@@ -211,16 +215,16 @@ les architectures intégrées au moteur (`qwen4exp`, `lfm2moe`, `deepseek41`). L
 drafter Turbo est désactivé pour eux. Voir [`NOTICE.md`](NOTICE.md) pour chaque
 modèle utilisé par l'application et sa licence.
 
-### Modèles d'image
+### Modèles d'image et de vidéo
 
 - **Qwen-Image-2.1 Turbo** — 4,2 Go (4 bits) ou 7,6 Go (8 bits), tourne sur
   `lmx-engine`, prend en charge l'img2img. Poids sous licence de recherche
   Qwen.
-- **Z-Image-Turbo** — modèle de diffusion de 3,9 Go (4 bits) ou 7,2 Go
-  (8 bits) plus un lecteur de prompt Qwen3-4B de 2,5 Go et un décodeur VAE de
-  335 Mo (environ 6,7 Go pour la configuration 4 bits), via le
-  `stable-diffusion.cpp` intégré (MIT, Vulkan) dans `resources/sd`. Poids
-  Apache-2.0.
+- **Z-Image / FLUX.2 klein / autres** — configurés par le catalogue de modèles
+  d'image (poids de diffusion, lecteur de prompt, VAE), tous exécutés par
+  `lmx-engine` ; le lot stable-diffusion.cpp séparé de la 1.6 a disparu.
+- **Vidéo** : MiniMax H3 et Wan 2.2 Turbo tournent dans l'onglet Vidéo, avec
+  le son ; Qwen4 peut aussi vérifier lui-même ses vidéos générées.
 
 ## Langues
 
@@ -228,19 +232,24 @@ Anglais et français. Basculez avec le bouton `EN`/`FR` de la barre de titre ou
 dans **Paramètres → Apparence → Langue**. Le premier lancement suit la langue
 du système.
 
-## Contenu de cette version
+## Contenu de cette version (1.7.0)
 
-- Identité visuelle (nom, icône, thème bleu, assistant « THP Pilot », invites
-  et messages du moteur), interface française avec bascule EN/FR.
-- Catalogue uniquement non censuré et paliers de RAM.
-- Modèle d'image Z-Image-Turbo (stable-diffusion.cpp intégré).
-- Autorisations de l'agent : demander par défaut, passer outre en opt-in,
-  commandes shell et envois toujours confirmés, confirmations du contrôle PC
-  sans mode passer outre.
-- Installeur Linux uniquement : vérification Sigstore obligatoire sans chemin
-  non signé ni « depuis les sources », règle AppArmor exigée (pas de
-  `--no-sandbox`), plus de restes macOS/Windows ni de variables `LMX_*` dans
-  l'installeur.
+- Rebâtie sur LocalMaxxer **0.4.0** : THP Bot (petits bots planifiés avec un
+  cerveau, un travail et un ou plusieurs modèles), recherche de n'importe quel
+  modèle Hugging Face dans l'application avec estimation de vitesse avant
+  téléchargement, import de son propre GGUF, vision (captures/écrans et photos
+  avec l'encodeur de vision du modèle), plans de tâches, vidéos améliorées qui
+  s'auto-vérifient, et nouveaux modèles turbo (Qwen4 Uncensored, Nemotron 3.5
+  Bolt, NemoChonk Nano).
+- Modèles image et vidéo tous exécutés dans `lmx-engine` : Qwen-Image-2.1
+  Turbo, Z-Image, FLUX.2 klein, MiniMax H3 et Wan 2.2 Turbo.
+- THP Gateway conserve : identité visuelle (nom, icône, thème bleu, assistant
+  « THP Pilot »), interface française avec bascule EN/FR, paliers abliterés
+  par défaut, autorisations « demander d'abord » (passer outre en opt-in ;
+  commandes shell, envois et clics navigateur sensibles toujours confirmés ;
+  confirmations du contrôle PC sans mode passer outre), installeur Linux
+  uniquement avec vérification Sigstore obligatoire et updater en liste
+  blanche.
 - Source complète, script de construction depuis un clone propre, CI sur deux
   versions d'Ubuntu, tests unitaires (Rust + Node) et vrai test UI, SBOM
   dynamique généré depuis les fichiers livrés, notices des composants tiers.
